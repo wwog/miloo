@@ -21,6 +21,7 @@ pub enum Value {
 
     Vec(Rc<RefCell<std::vec::Vec<Value>>>),
     Map(Rc<RefCell<IndexMap<String, Value>>>),
+    Module(Rc<IndexMap<String, Value>>),
 
     Function(FunctionId),
     NativeFn(NativeFnId),
@@ -83,6 +84,14 @@ impl fmt::Display for Value {
                 PRINTING.with(|s| s.borrow_mut().remove(&ptr));
                 result
             }
+            Value::Module(m) => {
+                write!(f, "<module {{")?;
+                for (i, k) in m.keys().enumerate() {
+                    if i > 0 { write!(f, ", ")?; }
+                    write!(f, "{}", k)?;
+                }
+                write!(f, "}}>")
+            }
         }
     }
 }
@@ -107,6 +116,7 @@ pub fn deep_clone(v: &Value) -> Value {
                 .collect();
             Value::Map(Rc::new(RefCell::new(inner)))
         }
+        // Module is immutable — shared reference is safe
         other => other.clone(),
     }
 }

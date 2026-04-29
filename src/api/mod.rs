@@ -87,18 +87,14 @@ impl Engine {
             .map_err(|msg| MilooError::Compile { msg })?;
 
         let natives = std::mem::take(&mut self.natives);
-        let modules_snapshot: HashMap<String, Value> = self
-            .modules
-            .iter()
-            .map(|(k, v)| (k.clone(), crate::value::deep_clone(v)))
-            .collect();
-        let mut vm = VM::new(functions, natives, modules_snapshot, self.globals.clone());
+        let mut vm = VM::new(functions, natives, self.modules.clone(), std::mem::take(&mut self.globals));
         vm.set_fuel(self.max_steps);
         let result = vm.call_function(main_id, vec![])
-            .map_err(|msg| MilooError::Runtime { msg })?;
+            .map_err(|msg| MilooError::Runtime { msg });
 
         self.natives = std::mem::take(&mut vm.natives);
-        Ok(result)
+        self.globals = vm.take_globals();
+        result
     }
 }
 

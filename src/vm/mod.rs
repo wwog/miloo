@@ -33,12 +33,12 @@ impl VM {
         modules: HashMap<String, Value>,
         globals: HashMap<String, Value>,
     ) -> Self {
-        // 从 modules 中自动提取原型表：每个模块 Map 中的 NativeFn 视为该类型的原型方法
+        // 从 modules 中自动提取原型表：每个 Module 中的 NativeFn 视为该类型的原型方法
         let mut prototypes = HashMap::new();
         for (mod_name, mod_val) in &modules {
-            if let Value::Map(m) = mod_val {
+            if let Value::Module(m) = mod_val {
                 let mut proto = HashMap::new();
-                for (k, v) in m.borrow().iter() {
+                for (k, v) in m.iter() {
                     if let Value::NativeFn(id) = v {
                         proto.insert(k.clone(), *id);
                     }
@@ -63,6 +63,10 @@ impl VM {
 
     pub fn set_fuel(&mut self, n: u64) {
         self.fuel = n;
+    }
+
+    pub fn take_globals(&mut self) -> HashMap<String, Value> {
+        std::mem::take(&mut self.globals)
     }
 
     pub fn call_function(&mut self, fn_id: usize, args: Vec<Value>) -> Result<Value, String> {
@@ -325,6 +329,9 @@ fn set_index(target: Value, idx: Value, val: Value) -> Result<(), String> {
 impl VM {
     fn get_field(&self, target: Value, name: &str) -> Result<Value, String> {
         match target {
+            Value::Module(m) => {
+                Ok(m.get(name).cloned().unwrap_or(Value::Null))
+            }
             Value::Map(m) => {
                 let m_ref = m.borrow();
                 if let Some(v) = m_ref.get(name) {
@@ -363,6 +370,7 @@ impl VM {
 fn set_field(target: Value, name: &str, val: Value) -> Result<(), String> {
     match target {
         Value::Map(m) => { m.borrow_mut().insert(name.to_owned(), val); Ok(()) }
+        Value::Module(_) => Err(format!("cannot assign to field '{}': modules are read-only", name)),
         t => Err(format!("cannot set field '{}' on {}", name, t)),
     }
 }

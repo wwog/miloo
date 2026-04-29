@@ -1,8 +1,16 @@
+[workspace]
+members = [".", "miloo-repl"]
+resolver = "2"
+
 [package]
 name = "miloo"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+
+[lib]
+name = "miloo"
+path = "src/lib.rs"
 
 [dependencies]
 indexmap = "2"

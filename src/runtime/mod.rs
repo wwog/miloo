@@ -8,9 +8,8 @@ use crate::value::Value;
 pub fn register_sys() -> (&'static str, Vec<(&'static str, Box<dyn Fn(&[Value]) -> Value>)>) {
     let entries: Vec<(&str, Box<dyn Fn(&[Value]) -> Value>)> = vec![
         ("print", Box::new(|args: &[Value]| {
-            if let Some(v) = args.first() {
-                println!("{}", v);
-            }
+            let s = args.iter().map(|v| format!("{}", v)).collect::<Vec<_>>().join(" ");
+            println!("{}", s);
             Value::Null
         })),
     ];
@@ -80,5 +79,5 @@ pub fn build_module(
         natives.push(f);
         map.insert(name.to_owned(), Value::NativeFn(id));
     }
-    Value::Map(Rc::new(RefCell::new(map)))
+    Value::Module(Rc::new(map))
 }
