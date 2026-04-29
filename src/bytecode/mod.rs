@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::value::Value;
 
 #[derive(Debug, Clone)]
@@ -42,6 +44,7 @@ pub struct Chunk {
     pub code:      Vec<OpCode>,
     pub constants: Vec<Value>,
     pub lines:     Vec<u32>,
+    str_index:     HashMap<String, usize>,
 }
 
 impl Chunk {
@@ -56,13 +59,14 @@ impl Chunk {
     }
 
     pub fn add_const(&mut self, val: Value) -> usize {
-        // intern strings
         if let Value::Str(s) = &val {
-            for (i, c) in self.constants.iter().enumerate() {
-                if let Value::Str(cs) = c {
-                    if cs == s { return i; }
-                }
+            if let Some(&idx) = self.str_index.get(s.as_str()) {
+                return idx;
             }
+            let idx = self.constants.len();
+            self.str_index.insert((**s).clone(), idx);
+            self.constants.push(val);
+            return idx;
         }
         self.constants.push(val);
         self.constants.len() - 1

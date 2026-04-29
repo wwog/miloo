@@ -19,16 +19,17 @@ pub struct VM {
     globals:       HashMap<String, Value>,
     frames:        Vec<Frame>,
     functions:     Vec<Function>,
-    pub natives:   Vec<Box<dyn Fn(Vec<Value>) -> Value>>,
+    pub natives:   Vec<Box<dyn Fn(&[Value]) -> Value>>,
     modules:       HashMap<String, Value>,
-    // 原型表：模块名（如 "vec"/"map"/"str"）-> 方法名 -> NativeFnId
     prototypes:    HashMap<String, HashMap<String, NativeFnId>>,
+    fuel:          u64,
+    max_call_depth: usize,
 }
 
 impl VM {
     pub fn new(
         functions: Vec<Function>,
-        natives: Vec<Box<dyn Fn(Vec<Value>) -> Value>>,
+        natives: Vec<Box<dyn Fn(&[Value]) -> Value>>,
         modules: HashMap<String, Value>,
         globals: HashMap<String, Value>,
     ) -> Self {
@@ -55,12 +56,24 @@ impl VM {
             natives,
             modules,
             prototypes,
+            fuel: 10_000_000,
+            max_call_depth: 500,
         }
+    }
+
+    pub fn set_fuel(&mut self, n: u64) {
+        self.fuel = n;
     }
 
     pub fn call_function(&mut self, fn_id: usize, args: Vec<Value>) -> Result<Value, String> {
         let func = &self.functions[fn_id];
-        assert_eq!(args.len(), func.arity, "arity mismatch");
+        if args.len() != func.arity {
+            return Err(format!(
+                "function expects {} arguments, got {}",
+                func.arity,
+                args.len()
+            ));
+        }
         let base = self.stack.len();
         for a in args { self.stack.push(a); }
         let extra = func.local_count.saturating_sub(func.arity);
@@ -71,6 +84,11 @@ impl VM {
 
     fn run(&mut self) -> Result<Value, String> {
         loop {
+            if self.fuel == 0 {
+                return Err("script exceeded execution limit".into());
+            }
+            self.fuel -= 1;
+
             let frame = self.frames.last().unwrap();
             let fn_id = frame.func;
             let ip = frame.ip;
@@ -135,31 +153,39 @@ impl VM {
                 }
 
                 OpCode::Call(n) => {
-                    let args: Vec<Value> = self.drain_top(n);
-                    let callee = self.pop();
+                    let callee_idx = self.stack.len() - n - 1;
+                    let callee = self.stack[callee_idx].clone();
                     match callee {
                         Value::NativeFn(id) => {
-                            let result = (self.natives[id])(args);
+                            let args_start = self.stack.len() - n;
+                            let result = (self.natives[id])(&self.stack[args_start..]);
+                            self.stack.truncate(callee_idx);
                             self.stack.push(result);
                         }
                         Value::BoundMethod { target, method } => {
-                            let mut method_args = vec![*target];
-                            method_args.extend(args);
-                            let result = (self.natives[method])(method_args);
+                            let args_start = self.stack.len() - n;
+                            let mut method_args = Vec::with_capacity(n + 1);
+                            method_args.push(*target);
+                            method_args.extend_from_slice(&self.stack[args_start..]);
+                            let result = (self.natives[method])(&method_args);
+                            self.stack.truncate(callee_idx);
                             self.stack.push(result);
                         }
                         Value::Function(id) => {
                             let func = &self.functions[id];
-                            if args.len() != func.arity {
+                            if n != func.arity {
                                 return Err(format!(
                                     "function expects {} arguments, got {}",
-                                    func.arity,
-                                    args.len()
+                                    func.arity, n
                                 ));
                             }
-                            let base = self.stack.len();
+                            if self.frames.len() >= self.max_call_depth {
+                                return Err("call stack overflow".into());
+                            }
+                            // remove callee slot, leaving args in place as new frame base
+                            self.stack.remove(callee_idx);
+                            let base = callee_idx;
                             let extra = func.local_count.saturating_sub(func.arity);
-                            for a in args { self.stack.push(a); }
                             for _ in 0..extra { self.stack.push(Value::Null); }
                             self.frames.push(Frame { ip: 0, func: id, base });
                         }

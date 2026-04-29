@@ -7,9 +7,9 @@ fn main() {
 
     // D5: register a "db" module that returns Ok/Err results
     engine.register_module("db", vec![
-        ("query", Box::new(|args: Vec<Value>| {
-            match &args[0] {
-                Value::Int(id) if *id > 0 => {
+        ("query", Box::new(|args: &[Value]| {
+            match args.get(0) {
+                Some(Value::Int(id)) if *id > 0 => {
                     Value::Ok(Box::new(Value::Str(std::rc::Rc::new(
                         format!("user_{}", id)
                     ))))

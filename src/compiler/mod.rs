@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::ast::{BinOp, Expr, Stmt, UnOp};
@@ -15,7 +16,7 @@ enum Scope {
     Global { fn_id: usize },
     Function {
         fn_id:       usize,
-        locals:      Vec<String>,
+        locals:      HashMap<String, usize>,  // name → slot index
         break_holes: Vec<usize>,
         loop_start:  Option<usize>,
     },
@@ -98,59 +99,60 @@ impl Compiler {
     // ── pre-scan locals (D2) ──────────────────────────────────────────────────
 
     fn prescan_locals(stmts: &[Stmt]) -> Vec<String> {
-        let mut locals: Vec<String> = vec![];
-        Self::prescan_stmts(stmts, &mut locals);
-        locals
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut order: Vec<String> = vec![];
+        Self::prescan_stmts(stmts, &mut seen, &mut order);
+        order
     }
 
-    fn prescan_stmts(stmts: &[Stmt], locals: &mut Vec<String>) {
+    fn prescan_stmts(stmts: &[Stmt], seen: &mut HashSet<String>, order: &mut Vec<String>) {
         for s in stmts {
-            Self::prescan_stmt(s, locals);
+            Self::prescan_stmt(s, seen, order);
         }
     }
 
-    fn prescan_stmt(stmt: &Stmt, locals: &mut Vec<String>) {
+    fn prescan_stmt(stmt: &Stmt, seen: &mut HashSet<String>, order: &mut Vec<String>) {
         match stmt {
-            Stmt::Expr(e)       => Self::prescan_expr(e, locals),
-            Stmt::Return(Some(e)) => Self::prescan_expr(e, locals),
+            Stmt::Expr(e)         => Self::prescan_expr(e, seen, order),
+            Stmt::Return(Some(e)) => Self::prescan_expr(e, seen, order),
             _ => {}
         }
     }
 
-    fn prescan_expr(expr: &Expr, locals: &mut Vec<String>) {
+    fn prescan_expr(expr: &Expr, seen: &mut HashSet<String>, order: &mut Vec<String>) {
         match expr {
             Expr::Assign { name, value } => {
-                if !locals.contains(name) {
-                    locals.push(name.clone());
+                if seen.insert(name.clone()) {
+                    order.push(name.clone());
                 }
-                Self::prescan_expr(value, locals);
+                Self::prescan_expr(value, seen, order);
             }
             Expr::If { cond, then, else_ } => {
-                Self::prescan_expr(cond, locals);
-                Self::prescan_stmts(then, locals);
-                Self::prescan_stmts(else_, locals);
+                Self::prescan_expr(cond, seen, order);
+                Self::prescan_stmts(then, seen, order);
+                Self::prescan_stmts(else_, seen, order);
             }
             Expr::While { cond, body } => {
-                Self::prescan_expr(cond, locals);
-                Self::prescan_stmts(body, locals);
+                Self::prescan_expr(cond, seen, order);
+                Self::prescan_stmts(body, seen, order);
             }
             Expr::Binary { left, right, .. } => {
-                Self::prescan_expr(left, locals);
-                Self::prescan_expr(right, locals);
+                Self::prescan_expr(left, seen, order);
+                Self::prescan_expr(right, seen, order);
             }
-            Expr::Unary { expr, .. } => Self::prescan_expr(expr, locals),
+            Expr::Unary { expr, .. } => Self::prescan_expr(expr, seen, order),
             Expr::Call { callee, args } => {
-                Self::prescan_expr(callee, locals);
-                for a in args { Self::prescan_expr(a, locals); }
+                Self::prescan_expr(callee, seen, order);
+                for a in args { Self::prescan_expr(a, seen, order); }
             }
             Expr::Index { target, index } => {
-                Self::prescan_expr(target, locals);
-                Self::prescan_expr(index, locals);
+                Self::prescan_expr(target, seen, order);
+                Self::prescan_expr(index, seen, order);
             }
-            Expr::Member { target, .. } => Self::prescan_expr(target, locals),
-            Expr::Try(e) => Self::prescan_expr(e, locals),
-            Expr::Vec(items) => { for i in items { Self::prescan_expr(i, locals); } }
-            Expr::Map(pairs) => { for (_, v) in pairs { Self::prescan_expr(v, locals); } }
+            Expr::Member { target, .. } => Self::prescan_expr(target, seen, order),
+            Expr::Try(e)  => Self::prescan_expr(e, seen, order),
+            Expr::Vec(items)  => { for i in items { Self::prescan_expr(i, seen, order); } }
+            Expr::Map(pairs)  => { for (_, v) in pairs { Self::prescan_expr(v, seen, order); } }
             // Fn body is a new scope — don't prescan into it
             _ => {}
         }
@@ -164,10 +166,16 @@ impl Compiler {
         params: Vec<String>,
         body: &[Stmt],
     ) -> usize {
-        let mut locals = params.clone();
         let extra = Self::prescan_locals(body);
+        let mut locals: HashMap<String, usize> = HashMap::new();
+        // params first (slot 0..arity), then body-only locals
+        for p in &params {
+            let slot = locals.len();
+            locals.entry(p.clone()).or_insert(slot);
+        }
         for n in extra {
-            if !locals.contains(&n) { locals.push(n); }
+            let slot = locals.len();
+            locals.entry(n).or_insert(slot);
         }
         let local_count = locals.len();
         let id = self.functions.len();
@@ -183,7 +191,6 @@ impl Compiler {
             break_holes:  vec![],
             loop_start: None,
         });
-        // emit Null slots for non-param locals are handled by VM at call time
         id
     }
 
@@ -214,7 +221,7 @@ impl Compiler {
 
     fn resolve_local(&self, name: &str) -> Option<usize> {
         if let Scope::Function { locals, .. } = self.scope() {
-            locals.iter().position(|n| n == name)
+            locals.get(name).copied()
         } else {
             None
         }

@@ -27,15 +27,15 @@ impl std::fmt::Display for MilooError {
 }
 
 pub struct Engine {
-    natives: Vec<Box<dyn Fn(Vec<Value>) -> Value>>,
+    natives: Vec<Box<dyn Fn(&[Value]) -> Value>>,
     modules: HashMap<String, Value>,
-    // 预注册的全局变量（如通过 register 注册的函数）
     globals: HashMap<String, Value>,
+    max_steps: u64,
 }
 
 impl Engine {
     pub fn new() -> Self {
-        let mut e = Engine { natives: vec![], modules: HashMap::new(), globals: HashMap::new() };
+        let mut e = Engine { natives: vec![], modules: HashMap::new(), globals: HashMap::new(), max_steps: 10_000_000 };
         e.register_stdlib();
         e
     }
@@ -54,7 +54,11 @@ impl Engine {
         self.modules.insert(name.to_owned(), module);
     }
 
-    pub fn register(&mut self, name: &str, f: impl Fn(Vec<Value>) -> Value + 'static) {
+    pub fn set_max_steps(&mut self, n: u64) {
+        self.max_steps = n;
+    }
+
+    pub fn register(&mut self, name: &str, f: impl Fn(&[Value]) -> Value + 'static) {
         let id = self.natives.len();
         self.natives.push(Box::new(f));
         // 直接注册为全局变量，脚本中可直接 name(args...) 调用
@@ -64,7 +68,7 @@ impl Engine {
     pub fn register_module(
         &mut self,
         name: &str,
-        entries: Vec<(&str, Box<dyn Fn(Vec<Value>) -> Value>)>,
+        entries: Vec<(&str, Box<dyn Fn(&[Value]) -> Value>)>,
     ) {
         let module = build_module(entries, &mut self.natives);
         self.modules.insert(name.to_owned(), module);
@@ -83,7 +87,13 @@ impl Engine {
             .map_err(|msg| MilooError::Compile { msg })?;
 
         let natives = std::mem::take(&mut self.natives);
-        let mut vm = VM::new(functions, natives, self.modules.clone(), self.globals.clone());
+        let modules_snapshot: HashMap<String, Value> = self
+            .modules
+            .iter()
+            .map(|(k, v)| (k.clone(), crate::value::deep_clone(v)))
+            .collect();
+        let mut vm = VM::new(functions, natives, modules_snapshot, self.globals.clone());
+        vm.set_fuel(self.max_steps);
         let result = vm.call_function(main_id, vec![])
             .map_err(|msg| MilooError::Runtime { msg })?;
 

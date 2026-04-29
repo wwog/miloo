@@ -1,8 +1,13 @@
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::fmt;
 use std::rc::Rc;
 
 use indexmap::IndexMap;
+
+thread_local! {
+    static PRINTING: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
+}
 
 pub type FunctionId = usize;
 pub type NativeFnId = usize;
@@ -43,22 +48,40 @@ impl fmt::Display for Value {
             Value::Ok(v)     => write!(f, "Ok({})", v),
             Value::Err(e)    => write!(f, "Err({})", e),
             Value::Vec(v)    => {
-                let v = v.borrow();
-                write!(f, "[")?;
-                for (i, val) in v.iter().enumerate() {
-                    if i > 0 { write!(f, ", ")?; }
-                    write!(f, "{}", val)?;
+                let ptr = Rc::as_ptr(v) as usize;
+                let already_printing = PRINTING.with(|s| !s.borrow_mut().insert(ptr));
+                if already_printing {
+                    return write!(f, "[...]");
                 }
-                write!(f, "]")
+                let result = (|| {
+                    let v = v.borrow();
+                    write!(f, "[")?;
+                    for (i, val) in v.iter().enumerate() {
+                        if i > 0 { write!(f, ", ")?; }
+                        write!(f, "{}", val)?;
+                    }
+                    write!(f, "]")
+                })();
+                PRINTING.with(|s| s.borrow_mut().remove(&ptr));
+                result
             }
             Value::Map(m)    => {
-                let m = m.borrow();
-                write!(f, "{{")?;
-                for (i, (k, v)) in m.iter().enumerate() {
-                    if i > 0 { write!(f, ", ")?; }
-                    write!(f, "{}: {}", k, v)?;
+                let ptr = Rc::as_ptr(m) as usize;
+                let already_printing = PRINTING.with(|s| !s.borrow_mut().insert(ptr));
+                if already_printing {
+                    return write!(f, "{{...}}");
                 }
-                write!(f, "}}")
+                let result = (|| {
+                    let m = m.borrow();
+                    write!(f, "{{")?;
+                    for (i, (k, v)) in m.iter().enumerate() {
+                        if i > 0 { write!(f, ", ")?; }
+                        write!(f, "{}: {}", k, v)?;
+                    }
+                    write!(f, "}}")
+                })();
+                PRINTING.with(|s| s.borrow_mut().remove(&ptr));
+                result
             }
         }
     }
@@ -67,6 +90,24 @@ impl fmt::Display for Value {
 impl fmt::Debug for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self, f)
+    }
+}
+
+pub fn deep_clone(v: &Value) -> Value {
+    match v {
+        Value::Vec(rc) => {
+            let inner: Vec<Value> = rc.borrow().iter().map(deep_clone).collect();
+            Value::Vec(Rc::new(RefCell::new(inner)))
+        }
+        Value::Map(rc) => {
+            let inner: IndexMap<String, Value> = rc
+                .borrow()
+                .iter()
+                .map(|(k, v)| (k.clone(), deep_clone(v)))
+                .collect();
+            Value::Map(Rc::new(RefCell::new(inner)))
+        }
+        other => other.clone(),
     }
 }
 
@@ -83,7 +124,7 @@ pub fn truthy(v: &Value) -> bool {
 
 pub fn add(a: Value, b: Value) -> Result<Value, String> {
     match (a, b) {
-        (Value::Int(x),   Value::Int(y))   => Ok(Value::Int(x + y)),
+        (Value::Int(x),   Value::Int(y))   => x.checked_add(y).map(Value::Int).ok_or_else(|| "integer overflow".to_string()),
         (Value::Float(x), Value::Float(y)) => Ok(Value::Float(x + y)),
         (Value::Int(x),   Value::Float(y)) => Ok(Value::Float(x as f64 + y)),
         (Value::Float(x), Value::Int(y))   => Ok(Value::Float(x + y as f64)),
@@ -94,7 +135,7 @@ pub fn add(a: Value, b: Value) -> Result<Value, String> {
 
 pub fn sub(a: Value, b: Value) -> Result<Value, String> {
     match (a, b) {
-        (Value::Int(x),   Value::Int(y))   => Ok(Value::Int(x - y)),
+        (Value::Int(x),   Value::Int(y))   => x.checked_sub(y).map(Value::Int).ok_or_else(|| "integer overflow".to_string()),
         (Value::Float(x), Value::Float(y)) => Ok(Value::Float(x - y)),
         (Value::Int(x),   Value::Float(y)) => Ok(Value::Float(x as f64 - y)),
         (Value::Float(x), Value::Int(y))   => Ok(Value::Float(x - y as f64)),
@@ -104,7 +145,7 @@ pub fn sub(a: Value, b: Value) -> Result<Value, String> {
 
 pub fn mul(a: Value, b: Value) -> Result<Value, String> {
     match (a, b) {
-        (Value::Int(x),   Value::Int(y))   => Ok(Value::Int(x * y)),
+        (Value::Int(x),   Value::Int(y))   => x.checked_mul(y).map(Value::Int).ok_or_else(|| "integer overflow".to_string()),
         (Value::Float(x), Value::Float(y)) => Ok(Value::Float(x * y)),
         (Value::Int(x),   Value::Float(y)) => Ok(Value::Float(x as f64 * y)),
         (Value::Float(x), Value::Int(y))   => Ok(Value::Float(x * y as f64)),
@@ -140,7 +181,7 @@ pub fn rem(a: Value, b: Value) -> Result<Value, String> {
 
 pub fn neg(a: Value) -> Result<Value, String> {
     match a {
-        Value::Int(x)   => Ok(Value::Int(-x)),
+        Value::Int(x)   => x.checked_neg().map(Value::Int).ok_or_else(|| "integer overflow".to_string()),
         Value::Float(x) => Ok(Value::Float(-x)),
         a => Err(format!("type error: cannot negate {}", a)),
     }

@@ -3,7 +3,7 @@ use miloo::{Engine, Value};
 fn main() {
     let mut engine = Engine::new();
 
-    engine.register("hello", |args| {
+    engine.register("hello", |_| {
         println!("Hello, world!");
         Value::Null
     });

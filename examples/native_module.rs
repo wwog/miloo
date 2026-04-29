@@ -7,17 +7,17 @@ fn main() {
 
     // Register a math module with sqrt and pow
     engine.register_module("math", vec![
-        ("sqrt", Box::new(|args: Vec<Value>| {
-            match &args[0] {
-                Value::Float(x) => Value::Float(x.sqrt()),
-                Value::Int(x)   => Value::Float((*x as f64).sqrt()),
+        ("sqrt", Box::new(|args: &[Value]| {
+            match args.get(0) {
+                Some(Value::Float(x)) => Value::Float(x.sqrt()),
+                Some(Value::Int(x))   => Value::Float((*x as f64).sqrt()),
                 _ => Value::Null,
             }
         })),
-        ("pow", Box::new(|args: Vec<Value>| {
-            match (&args[0], &args[1]) {
-                (Value::Float(base), Value::Int(exp)) => Value::Float(base.powi(*exp as i32)),
-                (Value::Int(base),   Value::Int(exp)) => Value::Int(base.pow(*exp as u32)),
+        ("pow", Box::new(|args: &[Value]| {
+            match (args.get(0), args.get(1)) {
+                (Some(Value::Float(base)), Some(Value::Int(exp))) => Value::Float(base.powi(*exp as i32)),
+                (Some(Value::Int(base)),   Some(Value::Int(exp))) => Value::Int(base.pow(*exp as u32)),
                 _ => Value::Null,
             }
         })),
