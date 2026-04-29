@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>实现指南 — Miloo</title>
+<link rel="stylesheet" href="../css/style.css">
+</head>
+<body>
+<div class="overlay"></div>
+<button class="menu-toggle" aria-label="Toggle menu">☰</button>
+
+<div class="container">
+  <aside class="sidebar">
+    <div class="sidebar-header">
+      <a href="../index.html">
+        <div class="logo"><span class="logo-icon">M</span> Miloo</div>
+        <div class="version">v0.1.0</div>
+      </a>
+    </div>
+    <nav class="sidebar-nav">
+      <div class="nav-group">
+        <div class="nav-group-title">概览</div>
+        <a class="nav-item" href="../index.html">介绍</a>
+        <a class="nav-item" href="../getting-started.html">快速开始</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">参考</div>
+        <a class="nav-item" href="../syntax.html">语法</a>
+        <a class="nav-item" href="../types.html">类型系统</a>
+        <a class="nav-item" href="../stdlib.html">标准库</a>
+        <a class="nav-item" href="../rust-interop.html">Rust 交互</a>
+        <a class="nav-item" href="../design.html">设计决策</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">进阶 · 实现指南</div>
+        <a class="nav-item active" href="index.html">总览</a>
+        <a class="nav-item" href="lexer.html">词法分析</a>
+        <a class="nav-item" href="parser.html">语法分析</a>
+        <a class="nav-item" href="compiler.html">编译器</a>
+        <a class="nav-item" href="bytecode.html">字节码</a>
+        <a class="nav-item" href="vm.html">虚拟机</a>
+        <a class="nav-item" href="memory.html">内存模型</a>
+        <a class="nav-item" href="prototype.html">原型链实现</a>
+        <a class="nav-item" href="errors.html">错误处理</a>
+      </div>
+    </nav>
+    <div class="sidebar-footer">
+      Miloo 使用 MIT 许可证开源
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="content">
+      <h1>实现指南</h1>
+      <p>本文档面向希望深入理解 Miloo 内部实现、进行二次开发或将其嵌入复杂系统的开发者。内容按模块拆分为独立章节，涵盖架构总览、各模块职责、数据流向与内存管理策略。</p>
+
+      <h2>架构总览</h2>
+      <p>Miloo 采用经典的分层编译-执行架构，从源码到结果经历五个严格阶段：</p>
+
+<pre><code class="language-text">+--------+   +--------+   +-----+   +----------+   +-----+   +--------+
+| Source | → | Lexer  | → | AST | → | Compiler | → | VM  | → | Result |
++--------+   +--------+   +-----+   +----------+   +-----+   +--------+
+              Token流      语法树      字节码Chunk     执行</code></pre>
+
+      <p>代码库按职责划分为以下模块：</p>
+      <table>
+        <tr><th>模块</th><th>文件</th><th>职责</th></tr>
+        <tr><td><code>value</code></td><td><code>src/value/mod.rs</code></td><td>运行时值类型与基础运算</td></tr>
+        <tr><td><code>lexer</code></td><td><code>src/lexer/mod.rs</code></td><td>源码 → Token 流，自动分号插入</td></tr>
+        <tr><td><code>ast</code></td><td><code>src/ast/mod.rs</code></td><td>表达式与语句的枚举定义</td></tr>
+        <tr><td><code>parser</code></td><td><code>src/parser/mod.rs</code></td><td>Pratt 解析器，Token → AST</td></tr>
+        <tr><td><code>compiler</code></td><td><code>src/compiler/mod.rs</code></td><td>AST → 字节码，作用域分析</td></tr>
+        <tr><td><code>bytecode</code></td><td><code>src/bytecode/mod.rs</code></td><td>OpCode 枚举与 Chunk 结构</td></tr>
+        <tr><td><code>vm</code></td><td><code>src/vm/mod.rs</code></td><td>字节码执行循环</td></tr>
+        <tr><td><code>runtime</code></td><td><code>src/runtime/mod.rs</code></td><td>标准库原生函数注册</td></tr>
+        <tr><td><code>api</code></td><td><code>src/api/mod.rs</code></td><td>Engine 封装，对外接口</td></tr>
+      </table>
+
+      <h2>核心语言（无模块功能）</h2>
+      <p>剥离所有模块后，Miloo 核心语言提供以下能力。这些是语言本身的内建设施，不依赖任何 <code>import</code>：</p>
+
+      <table>
+        <tr><th>类别</th><th>功能</th></tr>
+        <tr><td>类型</td><td>Int, Float, Bool, Str, Null, Vec, Map, Function</td></tr>
+        <tr><td>运算符</td><td>+ − * / %, == !=, > < >= <=, && ||, ! −(前缀)</td></tr>
+        <tr><td>控制流</td><td>if / else, while, break, continue, return</td></tr>
+        <tr><td>函数</td><td>fn 定义与调用，递归支持</td></tr>
+        <tr><td>集合</td><td>Vec 字面量 <code>[...]</code>，Map 字面量 <code>{...}</code>，下标/字段访问与赋值</td></tr>
+        <tr><td>变量</td><td>函数级作用域，首次赋值即创建</td></tr>
+        <tr><td>表达式</td><td>if 表达式、赋值表达式</td></tr>
+        <tr><td>错误传播</td><td>Ok/Err 值，<code>?</code> 后缀操作符</td></tr>
+        <tr><td>原型调用</td><td>Vec/Map 内置方法（push, pop, len, get, set, keys）</td></tr>
+      </table>
+
+      <div class="callout info">
+        <div class="callout-title">设计意图</div>
+        <p>核心语言刻意保持最小化。所有 I/O、数学运算、字符串处理等扩展能力都通过模块注入。这让 VM 本身轻量、安全、易于审计。</p>
+      </div>
+
+      <h2>执行管线与数据流向</h2>
+
+      <h3>阶段一：词法分析（Lexer）</h3>
+      <p>输入：<code>&str</code> 源码 → 输出：<code>Vec&lt;(Token, u32)&gt;</code></p>
+      <p>Lexer 逐字符扫描，识别标识符、关键字、数字、字符串、运算符和分隔符。在特定 token 后的换行符被自动转换为 <code>Semicolon</code>，实现 ASI。</p>
+
+      <h3>阶段二：语法分析（Parser）</h3>
+      <p>输入：Token 流 → 输出：<code>Vec&lt;Stmt&gt;</code> AST</p>
+      <p>使用 Pratt 自上而下运算符优先级解析器，将线性 Token 流转换为树形 AST。</p>
+
+      <h3>阶段三：编译（Compiler）</h3>
+      <p>输入：<code>Vec&lt;Stmt&gt;</code> → 输出：<code>Vec&lt;Function&gt;</code>（字节码函数表）</p>
+      <p>编译器遍历 AST，为每个 <code>fn</code> 生成一个 <code>Function</code> 对象，内含 <code>Chunk</code>（字节码 + 常量池）。</p>
+
+      <h3>阶段四：虚拟机执行（VM）</h3>
+      <p>输入：主函数 FunctionId + 全局环境 → 输出：<code>Value</code> 或 RuntimeError</p>
+      <p>VM 创建执行帧，逐条解释执行 OpCode，操作运行时栈和全局变量表。</p>
+
+      <h3>数据流向图</h3>
+<pre><code class="language-text">
+源码字符串
+    │
+    ▼
++-----------+     Token 流（含行号）
+│  Lexer    │──────────────────────────┐
++-----------+                          │
+                                       ▼
++-----------+     AST（Expr / Stmt）  +-----------+
+│  Parser   │────────────────────────►│  Compiler │
++-----------+                         +-----------+
+                                          │
+                                          ▼
+                                    Function[]
+                                    ├─ 0: &lt;script&gt; Chunk
+                                    ├─ 1: foo() Chunk
+                                    └─ 2: bar() Chunk
+                                          │
+                                          ▼
++-----------+     Value / Error      +-----------+
+│   Host    │◄───────────────────────│    VM     │
+│  (Rust)   │                        │  (loop)   │
++-----------+                        +-----------+
+</code></pre>
+
+      <h2>章节导航</h2>
+      <div class="features">
+        <div class="feature">
+          <h3><a href="lexer.html">词法分析</a></h3>
+          <p>Token 类型定义、自动分号插入（ASI）机制、词法扫描流程。</p>
+        </div>
+        <div class="feature">
+          <h3><a href="parser.html">语法分析</a></h3>
+          <p>Pratt 解析器原理、运算符优先级表、AST 枚举设计。</p>
+        </div>
+        <div class="feature">
+          <h3><a href="compiler.html">编译器</a></h3>
+          <p>两级作用域、预扫描、变量解析、控制流编译策略。</p>
+        </div>
+        <div class="feature">
+          <h3><a href="bytecode.html">字节码</a></h3>
+          <p>Chunk 结构、完整指令集、字符串 intern 机制。</p>
+        </div>
+        <div class="feature">
+          <h3><a href="vm.html">虚拟机</a></h3>
+          <p>栈帧结构、执行循环、Call/Return 指令流程。</p>
+        </div>
+        <div class="feature">
+          <h3><a href="memory.html">内存模型</a></h3>
+          <p>Value 内存布局、Rc 引用语义、无 GC 策略、栈管理。</p>
+        </div>
+        <div class="feature">
+          <h3><a href="prototype.html">原型链实现</a></h3>
+          <p>原型表构建、BoundMethod 生成、方法调用时的 self 注入。</p>
+        </div>
+        <div class="feature">
+          <h3><a href="errors.html">错误处理</a></h3>
+          <p>四阶段错误类型、脚本层与 Rust 层的隔离设计。</p>
+        </div>
+      </div>
+
+      <div class="page-footer">
+        <a href="../design.html">← 设计决策</a> · <a href="lexer.html">词法分析 →</a>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script src="../js/highlight.js"></script>
+</body>
+</html>

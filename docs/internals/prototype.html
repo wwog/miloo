@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>原型链实现 — Miloo 实现指南</title>
+<link rel="stylesheet" href="../css/style.css">
+</head>
+<body>
+<div class="overlay"></div>
+<button class="menu-toggle" aria-label="Toggle menu">☰</button>
+
+<div class="container">
+  <aside class="sidebar">
+    <div class="sidebar-header">
+      <a href="../index.html">
+        <div class="logo"><span class="logo-icon">M</span> Miloo</div>
+        <div class="version">v0.1.0</div>
+      </a>
+    </div>
+    <nav class="sidebar-nav">
+      <div class="nav-group">
+        <div class="nav-group-title">概览</div>
+        <a class="nav-item" href="../index.html">介绍</a>
+        <a class="nav-item" href="../getting-started.html">快速开始</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">参考</div>
+        <a class="nav-item" href="../syntax.html">语法</a>
+        <a class="nav-item" href="../types.html">类型系统</a>
+        <a class="nav-item" href="../stdlib.html">标准库</a>
+        <a class="nav-item" href="../rust-interop.html">Rust 交互</a>
+        <a class="nav-item" href="../design.html">设计决策</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">进阶 · 实现指南</div>
+        <a class="nav-item" href="index.html">总览</a>
+        <a class="nav-item" href="lexer.html">词法分析</a>
+        <a class="nav-item" href="parser.html">语法分析</a>
+        <a class="nav-item" href="compiler.html">编译器</a>
+        <a class="nav-item" href="bytecode.html">字节码</a>
+        <a class="nav-item" href="vm.html">虚拟机</a>
+        <a class="nav-item" href="memory.html">内存模型</a>
+        <a class="nav-item active" href="prototype.html">原型链实现</a>
+        <a class="nav-item" href="errors.html">错误处理</a>
+      </div>
+    </nav>
+    <div class="sidebar-footer">Miloo 使用 MIT 许可证开源</div>
+  </aside>
+
+  <main class="main">
+    <div class="content">
+      <h1>原型链实现</h1>
+      <p>Miloo 通过原型表（prototype table）为 Vec 和 Map 提供内置方法（如 <code>push</code>、<code>get</code>）。原型机制让脚本可以用 <code>obj.method()</code> 语法调用原生函数，同时保持实现的极简性。</p>
+
+      <div class="toc">
+        <div class="toc-title">目录</div>
+        <ul>
+          <li><a href="#overview">设计概述</a></li>
+          <li><a href="#build">原型表构建</a></li>
+          <li><a href="#getfield">GetField 执行流程</a></li>
+          <li><a href="#bound">BoundMethod 与 self 注入</a></li>
+          <li><a href="#call">BoundMethod 调用</a></li>
+          <li><a href="#extend">扩展原型</a></li>
+        </ul>
+      </div>
+
+      <h2 id="overview">设计概述</h2>
+      <p>Miloo 没有类系统，也没有传统的原型链（prototype chain）。"原型"在此特指：每种内置类型（Vec、Map）关联一张<strong>方法名 → NativeFnId</strong> 的映射表。</p>
+
+      <p>当脚本执行 <code>v.push(4)</code> 时，VM 并不在 <code>v</code> 自身的字段中查找 <code>push</code>，而是查询 Vec 的原型表，找到对应的原生函数 ID，生成一个 <code>BoundMethod</code>（绑定了 <code>v</code> 作为接收者），再由后续的 <code>Call</code> 指令调用它。</p>
+
+      <h2 id="build">原型表构建</h2>
+      <p>VM 初始化时，从已注册的模块中自动提取原型：</p>
+<pre><code class="language-rust">// VM::new() 内部
+let mut prototypes: HashMap&lt;String, HashMap&lt;String, usize&gt;&gt; = HashMap::new();
+
+for (mod_name, mod_val) in &amp;modules {
+    if let Value::Map(m) = mod_val {
+        let mut proto = HashMap::new();
+        for (method_name, method_val) in m.borrow().iter() {
+            if let Value::NativeFn(id) = method_val {
+                proto.insert(method_name.clone(), *id);
+            }
+        }
+        if !proto.is_empty() {
+            prototypes.insert(mod_name.clone(), proto);
+        }
+    }
+}
+</code></pre>
+
+      <p>例如，注册 <code>vec</code> 模块后：</p>
+<pre><code class="language-rust">engine.register_module("vec", vec![
+    ("push", |args| { /* ... */ Value::Null }),
+    ("pop",  |args| { /* ... */ Value::Null }),
+    ("len",  |args| { /* ... */ Value::Int(0) }),
+]);</code></pre>
+
+      <p>VM 原型表中会出现：</p>
+<pre><code class="language-text">prototypes["vec"] = {
+    "push" → NativeFnId(0),
+    "pop"  → NativeFnId(1),
+    "len"  → NativeFnId(2),
+}</code></pre>
+
+      <div class="callout info">
+        <div class="callout-title">模块名即原型名</div>
+        <p>模块名（如 <code>"vec"</code>、<code>"map"</code>）同时作为原型键。<code>Vec</code> 值查询 <code>prototypes["vec"]</code>，<code>Map</code> 值查询 <code>prototypes["map"]</code>。</p>
+      </div>
+
+      <h2 id="getfield">GetField 执行流程</h2>
+      <p><code>GetField(idx)</code> 指令（由 <code>obj.field</code> 编译而来）的执行逻辑：</p>
+      <ol>
+        <li>弹出目标值 <code>target</code></li>
+        <li>从常量池取出字段名字符串 <code>name</code></li>
+        <li>按目标类型分派：</li>
+      </ol>
+<pre><code class="language-rust">OpCode::GetField(idx) => {
+    let name = const_str(idx);
+    let target = self.stack.pop().unwrap();
+
+    match &amp;target {
+        Value::Map(m) => {
+            // 1. 先查自身字段
+            if let Some(v) = m.borrow().get(&amp;name) {
+                self.stack.push(v.clone());
+                continue;
+            }
+            // 2. 再查 "map" 原型
+            if let Some(id) = self.proto_lookup("map", &amp;name) {
+                self.stack.push(Value::BoundMethod {
+                    target: Box::new(target),
+                    method: id,
+                });
+                continue;
+            }
+            // 3. 未命中，返回 Null
+            self.stack.push(Value::Null);
+        }
+        Value::Vec(_) => {
+            // Vec 无自身字段，直接查原型
+            match self.proto_lookup("vec", &amp;name) {
+                Some(id) => self.stack.push(Value::BoundMethod {
+                    target: Box::new(target),
+                    method: id,
+                }),
+                None =&gt; return Err(RuntimeError::no_field("Vec", &amp;name)),
+            }
+        }
+        Value::Str(_) => {
+            match self.proto_lookup("str", &amp;name) {
+                Some(id) => self.stack.push(Value::BoundMethod {
+                    target: Box::new(target),
+                    method: id,
+                }),
+                None =&gt; return Err(RuntimeError::no_field("Str", &amp;name)),
+            }
+        }
+        other => return Err(RuntimeError::no_field(&amp;other.type_name(), &amp;name)),
+    }
+}</code></pre>
+
+      <h2 id="bound">BoundMethod 与 self 注入</h2>
+      <p><code>BoundMethod</code> 包含两个字段：</p>
+      <ul>
+        <li><strong>target</strong>：<code>Box&lt;Value&gt;</code>，方法的接收者（即 <code>self</code>）</li>
+        <li><strong>method</strong>：<code>usize</code>，原生函数表中的索引</li>
+      </ul>
+
+      <p>这样当 <code>v.push(4)</code> 被求值时，VM 在执行 <code>GetField("push")</code> 时就已把 <code>v</code> 的当前值"绑定"进去，不会因后续操作修改变量而产生竞争。</p>
+
+      <h2 id="call">BoundMethod 调用</h2>
+      <p><code>Call(N)</code> 遇到 <code>BoundMethod</code> 时，将 target 作为第一个参数注入：</p>
+<pre><code class="language-rust">Value::BoundMethod { target, method } => {
+    let mut call_args = vec![*target];  // self 作为 args[0]
+    call_args.extend(args);             // 其余参数跟随
+    let result = (self.natives[method])(call_args);
+    self.stack.push(result);
+}</code></pre>
+
+      <p>因此 <code>v.push(4)</code> 实际调用 <code>push([v, 4])</code>，与 <code>vec.push(v, 4)</code> 的原生实现完全等价：</p>
+<pre><code class="language-rust">// vec.push 的实现
+|args| {
+    if let Value::Vec(v) = &amp;args[0] {
+        v.borrow_mut().push(args[1].clone());
+    }
+    Value::Null
+}</code></pre>
+
+      <h2 id="extend">扩展原型</h2>
+      <p>宿主可以通过注册同名模块来为内置类型添加新方法：</p>
+<pre><code class="language-rust">engine.register_module("vec", vec![
+    ("sum", |args| {
+        if let Value::Vec(v) = &amp;args[0] {
+            let s: i64 = v.borrow().iter().filter_map(|x| {
+                if let Value::Int(n) = x { Some(*n) } else { None }
+            }).sum();
+            return Value::Int(s);
+        }
+        Value::Null
+    }),
+]);</code></pre>
+
+      <p>注册后，脚本可直接调用 <code>my_vec.sum()</code>。</p>
+
+      <div class="callout warn">
+        <div class="callout-title">模块名冲突</div>
+        <p>多次 <code>register_module("vec", ...)</code> 时，后注册的条目会覆盖同名方法。建议每个模块只注册一次，或在自定义方法名与内置方法名不同时使用不同模块名。</p>
+      </div>
+
+      <div class="page-footer">
+        <a href="memory.html">← 内存模型</a> · <a href="errors.html">错误处理 →</a>
+      </div>
+    </div>
+  </main>
+</div>
+<script src="../js/highlight.js"></script>
+</body>
+</html>

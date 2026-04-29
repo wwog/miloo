@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>设计决策 — Miloo</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div class="overlay"></div>
+<button class="menu-toggle" aria-label="Toggle menu">☰</button>
+
+<div class="container">
+  <aside class="sidebar">
+    <div class="sidebar-header">
+      <a href="index.html">
+        <div class="logo"><span class="logo-icon">M</span> Miloo</div>
+        <div class="version">v0.1.0</div>
+      </a>
+    </div>
+    <nav class="sidebar-nav">
+      <div class="nav-group">
+        <div class="nav-group-title">概览</div>
+        <a class="nav-item" href="index.html">介绍</a>
+        <a class="nav-item" href="getting-started.html">快速开始</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">参考</div>
+        <a class="nav-item" href="syntax.html">语法</a>
+        <a class="nav-item" href="types.html">类型系统</a>
+        <a class="nav-item" href="stdlib.html">标准库</a>
+        <a class="nav-item" href="rust-interop.html">Rust 交互</a>
+        <a class="nav-item active" href="design.html">设计决策</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">进阶</div>
+        <a class="nav-item" href="internals.html">实现指南</a>
+      </div>
+    </nav>
+    <div class="sidebar-footer">
+      Miloo 使用 MIT 许可证开源
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="content">
+      <h1>设计决策</h1>
+
+      <p>Miloo 的每一处语义都经过刻意设计。本页记录已确认的关键决策及其理由，帮助用户理解语言行为，也帮助贡献者判断变更是否符合设计意图。</p>
+
+      <div class="toc">
+        <div class="toc-title">目录</div>
+        <ul>
+          <li><a href="#d1">D1: 无 Upvalue 闭包</a></li>
+          <li><a href="#d2">D2: 函数级作用域</a></li>
+          <li><a href="#d3">D3: Vec/Map 引用语义</a></li>
+          <li><a href="#d4">D4: ? 边界</a></li>
+          <li><a href="#d5">D5: 仅预注册 Import</a></li>
+          <li><a href="#prototype">原型链与 BoundMethod</a></li>
+          <li><a href="#nogc">无 GC 与循环引用</a></li>
+          <li><a href="#perf">性能策略</a></li>
+        </ul>
+      </div>
+
+      <h2 id="d1">D1: 无 Upvalue 闭包</h2>
+      <p><strong>决策</strong>: <code>fn</code> 只访问全局变量和自身参数/局部变量，不捕获外层局部变量。</p>
+
+      <div class="callout">
+        <div class="callout-title">理由</div>
+        <p>Upvalue（闭包捕获）是嵌入式脚本 VM 中复杂度最高的部分之一，涉及上值解析、闭包创建、变量逃逸分析。去掉 upvalue 后：</p>
+        <ul>
+          <li>VM 无需维护 upvalue 链表</li>
+          <li>编译器无需计算变量逃逸</li>
+          <li>函数对象就是简单的 chunk + arity 组合</li>
+        </ul>
+        <p>对于配置脚本和简单逻辑编排场景，全局变量 + 参数传递已足够表达力。</p>
+      </div>
+
+      <pre><code class="language-miloo">outer = 99
+fn f() {
+    // 可以读取全局变量 outer
+    outer
+}
+</code></pre>
+
+      <h2 id="d2">D2: 函数级作用域</h2>
+      <p><strong>决策</strong>: 类 JavaScript <code>var</code> 的函数级作用域。<code>if</code> / <code>while</code> 块不产生新作用域。</p>
+
+      <div class="callout">
+        <div class="callout-title">理由</div>
+        <p>块级作用域（ES6 <code>let</code>）需要更复杂的编译器作用域栈和临时变量槽管理。函数级作用域使得：</p>
+        <ul>
+          <li>局部变量槽数量在编译期即可确定</li>
+          <li>预扫描（hoisting）规则简单直接</li>
+          <li>运行时栈帧布局固定</li>
+        </ul>
+      </div>
+
+      <pre><code class="language-miloo">fn foo() {
+    if true {
+        x = 1       // x 属于 foo，不是 if 块
+    }
+    print(x)        // 合法
+}
+</code></pre>
+
+      <div class="callout warn">
+        <div class="callout-title">已知行为</div>
+        <p>函数内先读后赋同名变量会读取到 <code>null</code>。这是预扫描提升的已知行为，第一版接受此语义。</p>
+      </div>
+
+      <h2 id="d3">D3: Vec/Map 引用语义</h2>
+      <p><strong>决策</strong>: Vec 和 Map 内部使用 <code>Rc&lt;RefCell&lt;...&gt;&gt;</code>，赋值共享引用。</p>
+
+      <div class="callout">
+        <div class="callout-title">理由</div>
+        <p>动态类型语言中，集合作为引用传递是更符合直觉的语义。值语义（深拷贝）在脚本层会带来不可预见的性能问题和意外的拷贝开销。<code>Rc&lt;RefCell&gt;</code> 提供了零成本共享和运行时借用检查。</p>
+      </div>
+
+      <pre><code class="language-miloo">a = [1, 2, 3]
+b = a
+b.push(4)
+// a 和 b 都变为 [1, 2, 3, 4]
+</code></pre>
+
+      <h2 id="d4">D4: ? 边界</h2>
+      <p><strong>决策</strong>: <code>?</code> 只能在函数体内使用，全局作用域使用会产生编译错误。</p>
+
+      <div class="callout">
+        <div class="callout-title">理由</div>
+        <p><code>?</code> 的语义是"当前函数立即返回 Err"。在全局作用域（脚本顶层）没有可返回的函数帧，语义不明确。编译期拒绝比运行时 panic 更友好。</p>
+      </div>
+
+      <pre><code class="language-miloo">fn safe_div(a, b) {
+    if b == 0 { return Err("div0") }
+    Ok(a / b)
+}
+
+fn caller() {
+    val = safe_div(10, 0)?   // 编译通过，若 Err 则 caller 返回该 Err
+    val + 1
+}
+
+// 以下在全局作用域会产生编译错误：
+// result = safe_div(10, 0)?
+</code></pre>
+
+      <h2 id="d5">D5: 仅预注册 Import</h2>
+      <p><strong>决策</strong>: <code>import</code> 仅引入预注册的原生模块，不支持文件系统 import。</p>
+
+      <div class="callout">
+        <div class="callout-title">理由</div>
+        <p>Miloo 定位为嵌入式脚本引擎，宿主应用通常不希望脚本访问文件系统。模块通过 <code>Engine::register_module</code> 由宿主显式注入，安全边界清晰。</p>
+      </div>
+
+      <pre><code class="language-rust">// 宿主决定脚本能看到什么模块
+engine.register_module("game", vec![...]);
+engine.register_module("net", vec![...]);
+</code></pre>
+
+      <h2 id="prototype">原型链与 BoundMethod</h2>
+      <p><strong>决策</strong>: 通过 <code>BoundMethod</code> 实现运行时方法绑定，而非编译期 desugar。</p>
+
+      <div class="callout">
+        <div class="callout-title">理由</div>
+        <p>编译期转换（如将 <code>v.push(1)</code> 改写为 <code>push(v, 1)</code>）需要编译器知道方法所属的模块，且无法处理方法作为值传递的场景（<code>let f = v.push</code>）。<code>BoundMethod</code> 在 VM 层面解决：</p>
+        <ul>
+          <li>不改 parser、compiler、bytecode</li>
+          <li>方法表从已有模块自动推导，无需额外注册</li>
+          <li>原生函数签名无需改变，兼容旧 API</li>
+          <li>语义与 JS/Python 一致，用户直觉匹配</li>
+        </ul>
+      </div>
+
+      <h2 id="nogc">无 GC 与循环引用</h2>
+      <p><strong>决策</strong>: 第一版使用 <code>Rc</code>，不引入 tracing GC。</p>
+
+      <div class="callout">
+        <div class="callout-title">理由</div>
+        <p>Tracing GC（标记-清除、分代 GC）会显著增加 VM 复杂度和二进制体积。<code>Rc</code> 对于非循环数据结构已足够。循环引用在典型脚本场景中极少出现（无双向链表、无 DOM 树）。</p>
+      </div>
+
+      <div class="callout warn">
+        <div class="callout-title">限制</div>
+        <p>脚本层不支持循环数据结构（如双向链表、图），否则会产生内存泄漏。</p>
+      </div>
+
+      <h2 id="perf">性能策略</h2>
+
+      <h3>快路径</h3>
+      <p>算术和比较运算在常见类型组合上使用 match 快路径，避免动态分派：</p>
+<pre><code class="language-rust">fn add(a: Value, b: Value) -> Result<Value, String> {
+    match (a, b) {
+        (Value::Int(x),   Value::Int(y))   => Ok(Value::Int(x + y)),
+        (Value::Float(x), Value::Float(y)) => Ok(Value::Float(x + y)),
+        (Value::Int(x),   Value::Float(y)) => Ok(Value::Float(x as f64 + y)),
+        (Value::Float(x), Value::Int(y))   => Ok(Value::Float(x + y as f64)),
+        (Value::Str(a),   Value::Str(b))   => Ok(Value::Str(Rc::new((*a).clone() + &*b))),
+        (a, b) => Err(format!("type error: cannot add {} and {}", a, b)),
+    }
+}</code></pre>
+
+      <h3>字符串 Intern</h3>
+      <p>编译期常量池中的字符串自动去重。运行时 <code>GetField</code> / <code>SetField</code> 使用常量池索引而非字符串比较，字段访问为 O(1)。</p>
+
+      <div class="page-footer">
+        <a href="rust-interop.html">← Rust 交互</a>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script src="js/highlight.js"></script>
+</body>
+</html>

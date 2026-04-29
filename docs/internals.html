@@ -1,0 +1,495 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>实现指南 — Miloo</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div class="overlay"></div>
+<button class="menu-toggle" aria-label="Toggle menu">☰</button>
+
+<div class="container">
+  <aside class="sidebar">
+    <div class="sidebar-header">
+      <a href="index.html">
+        <div class="logo"><span class="logo-icon">M</span> Miloo</div>
+        <div class="version">v0.1.0</div>
+      </a>
+    </div>
+    <nav class="sidebar-nav">
+      <div class="nav-group">
+        <div class="nav-group-title">概览</div>
+        <a class="nav-item" href="index.html">介绍</a>
+        <a class="nav-item" href="getting-started.html">快速开始</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">参考</div>
+        <a class="nav-item" href="syntax.html">语法</a>
+        <a class="nav-item" href="types.html">类型系统</a>
+        <a class="nav-item" href="stdlib.html">标准库</a>
+        <a class="nav-item" href="rust-interop.html">Rust 交互</a>
+        <a class="nav-item" href="design.html">设计决策</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">进阶</div>
+        <a class="nav-item active" href="internals.html">实现指南</a>
+      </div>
+    </nav>
+    <div class="sidebar-footer">
+      Miloo 使用 MIT 许可证开源
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="content">
+      <h1>实现指南</h1>
+      <p>本文档面向希望深入理解 Miloo 内部实现、进行二次开发或将其嵌入复杂系统的开发者。内容涵盖架构总览、各模块职责、数据流向与内存管理策略。</p>
+
+      <div class="toc">
+        <div class="toc-title">目录</div>
+        <ul>
+          <li><a href="#overview">架构总览</a></li>
+          <li><a href="#core">核心语言（无模块功能）</a></li>
+          <li><a href="#pipeline">执行管线与数据流向</a></li>
+          <li><a href="#lexer">词法分析</a></li>
+          <li><a href="#parser">语法分析</a></li>
+          <li><a href="#ast">AST 设计</a></li>
+          <li><a href="#compiler">编译器</a></li>
+          <li><a href="#bytecode">字节码</a></li>
+          <li><a href="#vm">虚拟机</a></li>
+          <li><a href="#memory">内存模型</a></li>
+          <li><a href="#prototype">原型链实现</a></li>
+          <li><a href="#errors">错误处理链路</a></li>
+        </ul>
+      </div>
+
+      <h2 id="overview">架构总览</h2>
+      <p>Miloo 采用经典的分层编译-执行架构，从源码到结果经历五个严格阶段：</p>
+
+<pre><code class="language-text">+--------+   +--------+   +-----+   +----------+   +-----+   +--------+
+| Source | → | Lexer  | → | AST | → | Compiler | → | VM  | → | Result |
++--------+   +--------+   +-----+   +----------+   +-----+   +--------+
+              Token流      语法树      字节码Chunk     执行</code></pre>
+
+      <p>代码库按职责划分为以下模块：</p>
+      <table>
+        <tr><th>模块</th><th>文件</th><th>职责</th></tr>
+        <tr><td><code>value</code></td><td><code>src/value/mod.rs</code></td><td>运行时值类型与基础运算</td></tr>
+        <tr><td><code>lexer</code></td><td><code>src/lexer/mod.rs</code></td><td>源码 → Token 流，自动分号插入</td></tr>
+        <tr><td><code>ast</code></td><td><code>src/ast/mod.rs</code></td><td>表达式与语句的枚举定义</td></tr>
+        <tr><td><code>parser</code></td><td><code>src/parser/mod.rs</code></td><td>Pratt 解析器，Token → AST</td></tr>
+        <tr><td><code>compiler</code></td><td><code>src/compiler/mod.rs</code></td><td>AST → 字节码，作用域分析</td></tr>
+        <tr><td><code>bytecode</code></td><td><code>src/bytecode/mod.rs</code></td><td>OpCode 枚举与 Chunk 结构</td></tr>
+        <tr><td><code>vm</code></td><td><code>src/vm/mod.rs</code></td><td>字节码执行循环</td></tr>
+        <tr><td><code>runtime</code></td><td><code>src/runtime/mod.rs</code></td><td>标准库原生函数注册</td></tr>
+        <tr><td><code>api</code></td><td><code>src/api/mod.rs</code></td><td>Engine 封装，对外接口</td></tr>
+      </table>
+
+      <h2 id="core">核心语言（无模块功能）</h2>
+      <p>剥离所有模块后，Miloo 核心语言提供以下能力。这些是语言本身的内建设施，不依赖任何 <code>import</code>：</p>
+
+      <table>
+        <tr><th>类别</th><th>功能</th></tr>
+        <tr><td>类型</td><td>Int, Float, Bool, Str, Null, Vec, Map, Function</td></tr>
+        <tr><td>运算符</td><td>+ − * / %, == !=, > < >= <=, && ||, ! −(前缀)</td></tr>
+        <tr><td>控制流</td><td>if / else, while, break, continue, return</td></tr>
+        <tr><td>函数</td><td>fn 定义与调用，递归支持</td></tr>
+        <tr><td>集合</td><td>Vec 字面量 <code>[...]</code>，Map 字面量 <code>{...}</code>，下标/字段访问与赋值</td></tr>
+        <tr><td>变量</td><td>函数级作用域，首次赋值即创建</td></tr>
+        <tr><td>表达式</td><td>if 表达式、赋值表达式</td></tr>
+        <tr><td>错误传播</td><td>Ok/Err 值，<code>?</code> 后缀操作符</td></tr>
+        <tr><td>原型调用</td><td>Vec/Map 内置方法（push, pop, len, get, set, keys）</td></tr>
+      </table>
+
+      <div class="callout info">
+        <div class="callout-title">设计意图</div>
+        <p>核心语言刻意保持最小化。所有 I/O、数学运算、字符串处理等扩展能力都通过模块注入。这让 VM 本身轻量、安全、易于审计。</p>
+      </div>
+
+      <h2 id="pipeline">执行管线与数据流向</h2>
+
+      <h3>阶段一：词法分析（Lexer）</h3>
+      <p>输入：<code>&str</code> 源码 → 输出：<code>Vec&lt;(Token, u32)&gt;</code></p>
+      <p>Lexer 逐字符扫描，识别标识符、关键字、数字、字符串、运算符和分隔符。在特定 token 后的换行符被自动转换为 <code>Semicolon</code>，实现 ASI。</p>
+
+      <h3>阶段二：语法分析（Parser）</h3>
+      <p>输入：Token 流 → 输出：<code>Vec&lt;Stmt&gt;</code> AST</p>
+      <p>使用 Pratt 自上而下运算符优先级解析器，将线性 Token 流转换为树形 AST。</p>
+
+      <h3>阶段三：编译（Compiler）</h3>
+      <p>输入：<code>Vec&lt;Stmt&gt;</code> → 输出：<code>Vec&lt;Function&gt;</code>（字节码函数表）</p>
+      <p>编译器遍历 AST，为每个 <code>fn</code> 生成一个 <code>Function</code> 对象，内含 <code>Chunk</code>（字节码 + 常量池）。</p>
+
+      <h3>阶段四：虚拟机执行（VM）</h3>
+      <p>输入：主函数 FunctionId + 全局环境 → 输出：<code>Value</code> 或 RuntimeError</p>
+      <p>VM 创建执行帧，逐条解释执行 OpCode，操作运行时栈和全局变量表。</p>
+
+      <h3>数据流向图</h3>
+<pre><code class="language-text">
+源码字符串
+    │
+    ▼
++-----------+     Token 流（含行号）
+│  Lexer    │──────────────────────────┐
++-----------+                          │
+                                       ▼
++-----------+     AST（Expr / Stmt）  +-----------+
+│  Parser   │────────────────────────►│  Compiler │
++-----------+                         +-----------+
+                                          │
+                                          ▼
+                                    Function[]
+                                    ├─ 0: &lt;script&gt; Chunk
+                                    ├─ 1: foo() Chunk
+                                    └─ 2: bar() Chunk
+                                          │
+                                          ▼
++-----------+     Value / Error      +-----------+
+│   Host    │◄───────────────────────│    VM     │
+│  (Rust)   │                        │  (loop)   │
++-----------+                        +-----------+
+</code></pre>
+
+      <h2 id="lexer">词法分析</h2>
+
+      <h3>Token 类型</h3>
+      <p>Lexer 产生的 Token 枚举包含以下类别：</p>
+      <ul>
+        <li><strong>字面量</strong>：<code>Int(i64)</code>, <code>Float(f64)</code>, <code>Str(String)</code>, <code>Bool(bool)</code>, <code>Null</code></li>
+        <li><strong>标识符</strong>：<code>Ident(String)</code></li>
+        <li><strong>运算符</strong>：+, −, *, /, %, ==, !=, >, <, >=, <=, &&, ||, !</li>
+        <li><strong>分隔符</strong>：(), {}, [], , . : ;</li>
+        <li><strong>关键字</strong>：fn, if, else, while, break, continue, return, import</li>
+        <li><strong>特殊</strong>：<code>Question</code> (?)</li>
+      </ul>
+
+      <h3>自动分号插入（ASI）</h3>
+      <p>Miloo 的分号不是语法必需的。Lexer 在以下 token 后的换行符自动插入 <code>Semicolon</code>：</p>
+      <ul>
+        <li>标识符、字面量</li>
+        <li><code>)</code>, <code>]</code>, <code>}</code></li>
+        <li><code>break</code>, <code>continue</code>, <code>return</code></li>
+      </ul>
+      <p>Parser 以 <code>Semicolon</code> 作为语句边界，允许自由换行排版。</p>
+
+      <h2 id="parser">语法分析</h2>
+
+      <h3>Pratt 解析器</h3>
+      <p>Miloo 使用 Pratt 解析器（自上而下运算符优先级解析）。核心思想是为每个中缀/前缀运算符赋予<strong>绑定幂（binding power）</strong>，解析器根据左侧和右侧的优先级决定如何组合表达式。</p>
+
+      <h3>优先级表</h3>
+      <table>
+        <tr><th>优先级</th><th>运算符 / 构造</th></tr>
+        <tr><td>1</td><td><code>||</code></td></tr>
+        <tr><td>2</td><td><code>&&</code></td></tr>
+        <tr><td>3</td><td><code>==</code> <code>!=</code></td></tr>
+        <tr><td>4</td><td><code>&gt;</code> <code>&lt;</code> <code>&gt;=</code> <code>&lt;=</code></td></tr>
+        <tr><td>5</td><td><code>+</code> <code>-</code></td></tr>
+        <tr><td>6</td><td><code>*</code> <code>/</code> <code>%</code></td></tr>
+        <tr><td>7</td><td>前缀 <code>-</code> <code>!</code></td></tr>
+        <tr><td>8</td><td>后缀 <code>()</code> <code>[]</code> <code>.</code></td></tr>
+      </table>
+
+      <h3>赋值处理</h3>
+      <p>赋值不是通过 Pratt 中缀表处理的，而是在主循环中单独检测 <code>=</code> token。左侧必须是 <code>Var</code>、<code>Index</code> 或 <code>Member</code>，否则报错。</p>
+
+      <h2 id="ast">AST 设计</h2>
+
+      <p>AST 是两个极简的枚举：<code>Expr</code>（表达式）和 <code>Stmt</code>（语句）。无位置信息、无类型注解，追求最小内存占用。</p>
+
+      <h3>Expr</h3>
+<pre><code class="language-rust">pub enum Expr {
+    Int(i64), Float(f64), Bool(bool), Str(String), Null,
+    Var(String),
+
+    Binary { op: BinOp, left: Box&lt;Expr&gt;, right: Box&lt;Expr&gt; },
+    Unary  { op: UnOp,  expr: Box&lt;Expr&gt; },
+
+    Assign      { name: String, value: Box&lt;Expr&gt; },
+    IndexAssign { target: Box&lt;Expr&gt;, index: Box&lt;Expr&gt;, value: Box&lt;Expr&gt; },
+    FieldAssign { target: Box&lt;Expr&gt;, name: String, value: Box&lt;Expr&gt; },
+
+    Call   { callee: Box&lt;Expr&gt;, args: Vec&lt;Expr&gt; },
+    Fn     { params: Vec&lt;String&gt;, body: Vec&lt;Stmt&gt; },
+
+    If     { cond: Box&lt;Expr&gt;, then: Vec&lt;Stmt&gt;, else_: Vec&lt;Stmt&gt; },
+    While  { cond: Box&lt;Expr&gt;, body: Vec&lt;Stmt&gt; },
+
+    Index  { target: Box&lt;Expr&gt;, index: Box&lt;Expr&gt; },
+    Member { target: Box&lt;Expr&gt;, name: String },
+
+    Vec(Vec&lt;Expr&gt;),
+    Map(Vec&lt;(String, Expr)&gt;),
+
+    Try(Box&lt;Expr&gt;),
+}</code></pre>
+
+      <h3>Stmt</h3>
+<pre><code class="language-rust">pub enum Stmt {
+    Expr(Expr),
+    Return(Option&lt;Expr&gt;),
+    Break,
+    Continue,
+    Import(String),
+}</code></pre>
+
+      <div class="callout info">
+        <div class="callout-title">设计要点</div>
+        <p>AST 不保存源码位置，错误行号由编译器在遍历 AST 时同步追踪。所有子表达式使用 <code>Box&lt;Expr&gt;</code> 避免递归类型无限大小。</p>
+      </div>
+
+      <h2 id="compiler">编译器</h2>
+
+      <h3>两级作用域</h3>
+      <p>编译器只维护两级作用域：</p>
+      <ul>
+        <li><code>Scope::Global { fn_id }</code> — 脚本顶层</li>
+        <li><code>Scope::Function { fn_id, locals, break_holes, loop_start }</code> — 函数体内</li>
+      </ul>
+
+      <h3>预扫描（Prescan）</h3>
+      <p>进入函数编译时，编译器先完整扫描函数体，收集所有赋值左侧的变量名，预先分配到局部变量槽。参数占据前 N 个槽。</p>
+
+      <p>这实现了函数级作用域（类 JS <code>var</code>）：</p>
+<pre><code class="language-miloo">fn foo() {
+    print(x)   // x 已被预扫描为局部变量，值为 null
+    x = 1
+}</code></pre>
+
+      <h3>变量解析</h3>
+      <table>
+        <tr><th>操作</th><th>局部存在</th><th>局部不存在</th></tr>
+        <tr><td>读取 <code>Var(x)</code></td><td><code>LoadLocal(slot)</code></td><td><code>LoadGlobal(name)</code></td></tr>
+        <tr><td>赋值 <code>x = ...</code></td><td><code>StoreLocal(slot)</code></td><td><code>StoreGlobal(name)</code></td></tr>
+      </table>
+
+      <h3>控制流编译</h3>
+
+      <h4>if 作为语句</h4>
+<pre><code class="language-text">compile(cond)
+JumpIfFalse L_else
+compile_stmts(then)    // 各语句结果 Pop
+Jump L_end
+L_else:
+compile_stmts(else_)   // 各语句结果 Pop
+L_end:</code></pre>
+
+      <h4>if 作为表达式</h4>
+<pre><code class="language-text">compile(cond)
+JumpIfFalse L_else
+compile_stmts_keep_last(then)   // 最后一条不 Pop
+Jump L_end
+L_else:
+compile_stmts_keep_last(else_)
+L_end:                          // 栈顶恰好一个值</code></pre>
+
+      <h4>短路逻辑</h4>
+      <p><code>&&</code> 和 <code>||</code> 不生成 <code>And</code> / <code>Or</code> 字节码，而是使用 <code>JumpIfFalse</code> 和 <code>Dup</code> 实现短路：</p>
+<pre><code class="language-text">// left && right
+compile(left)
+Dup
+JumpIfFalse L_false
+Pop
+compile(right)
+L_false:
+
+// left || right
+compile(left)
+Dup
+JumpIfFalse L_next
+Pop
+Jump L_end
+L_next:
+Pop
+compile(right)
+L_end:</code></pre>
+
+      <h2 id="bytecode">字节码</h2>
+
+      <h3>Chunk 结构</h3>
+<pre><code class="language-rust">pub struct Chunk {
+    pub code:      Vec&lt;OpCode&gt;,      // 指令序列
+    pub constants: Vec&lt;Value&gt;,       // 常量池（字符串已 intern）
+    pub lines:     Vec&lt;u32&gt;,         // 每条指令对应的源码行号
+}</code></pre>
+
+      <h3>指令集</h3>
+      <table>
+        <tr><th>指令</th><th>操作</th></tr>
+        <tr><td><code>Const(idx)</code></td><td>压入 constants[idx]</td></tr>
+        <tr><td><code>LoadGlobal(idx)</code></td><td>按常量池中的名字读取全局变量</td></tr>
+        <tr><td><code>StoreGlobal(idx)</code></td><td>弹出栈顶存入全局变量</td></tr>
+        <tr><td><code>LoadLocal(slot)</code></td><td>读取当前帧的局部变量槽</td></tr>
+        <tr><td><code>StoreLocal(slot)</code></td><td>弹出栈顶存入局部变量槽</td></tr>
+        <tr><td><code>Add/Sub/Mul/Div/Mod</code></td><td>二元算术运算</td></tr>
+        <tr><td><code>Eq/Neq/Gt/Lt/Gte/Lte</code></td><td>比较运算</td></tr>
+        <tr><td><code>Not/Neg</code></td><td>一元逻辑非 / 算术负号</td></tr>
+        <tr><td><code>Jump(addr)</code></td><td>无条件跳转</td></tr>
+        <tr><td><code>JumpIfFalse(addr)</code></td><td>弹出栈顶，若为 falsy 则跳转</td></tr>
+        <tr><td><code>Call(argc)</code></td><td>弹出 callee 和 argc 个参数，调用</td></tr>
+        <tr><td><code>Return</code></td><td>弹出返回值，清理帧，压入结果</td></tr>
+        <tr><td><code>MakeVec(n)</code></td><td>弹出 n 个值构造 Vec</td></tr>
+        <tr><td><code>MakeMap(n)</code></td><td>弹出 2n 个值构造 Map</td></tr>
+        <tr><td><code>GetIndex</code></td><td>按下标读取</td></tr>
+        <tr><td><code>SetIndex</code></td><td>按下标赋值</td></tr>
+        <tr><td><code>GetField(idx)</code></td><td>按字段名读取（查原型）</td></tr>
+        <tr><td><code>SetField(idx)</code></td><td>按字段名赋值（仅 Map）</td></tr>
+        <tr><td><code>Try</code></td><td>解包 Ok 或当前帧返回 Err</td></tr>
+        <tr><td><code>Import(idx)</code></td><td>压入预注册模块</td></tr>
+        <tr><td><code>Pop</code></td><td>丢弃栈顶</td></tr>
+        <tr><td><code>Dup</code></td><td>复制栈顶</td></tr>
+      </table>
+
+      <h3>字符串 Intern</h3>
+      <p>编译器在将字符串加入常量池时自动去重。运行时 <code>GetField</code> 使用常量池索引直接定位字段名，无需字符串比较。</p>
+
+      <h2 id="vm">虚拟机</h2>
+
+      <h3>栈帧结构</h3>
+<pre><code class="language-rust">pub struct Frame {
+    pub ip:   usize,   // 当前指令指针（在函数 Chunk 内的偏移）
+    pub func: usize,   // FunctionId（函数表索引）
+    pub base: usize,   // 该帧在 VM 全局栈中的起始偏移
+}</code></pre>
+
+      <h3>VM 状态</h3>
+<pre><code class="language-rust">pub struct VM {
+    stack:         Vec&lt;Value&gt;,                    // 运行时操作栈
+    globals:       HashMap&lt;String, Value&gt;,        // 全局变量表
+    frames:        Vec&lt;Frame&gt;,                    // 调用帧栈
+    functions:     Vec&lt;Function&gt;,                 // 所有编译后的函数
+    natives:       Vec&lt;Box&lt;dyn Fn(Vec&lt;Value&gt;) → Value&gt;&gt;, // 原生函数表
+    modules:       HashMap&lt;String, Value&gt;,        // 预注册模块
+    prototypes:    HashMap&lt;String, HashMap&lt;...&gt;&gt;, // 原型方法表
+}</code></pre>
+
+      <h3>Call 指令执行流程</h3>
+      <p>当 VM 执行 <code>Call(N)</code> 时：</p>
+      <ol>
+        <li>从栈顶弹出 N 个参数</li>
+        <li>弹出 callee</li>
+        <li>分派：
+          <ul>
+            <li><code>NativeFn(id)</code> → 直接调用 <code>natives[id](args)</code></li>
+            <li><code>BoundMethod { target, method }</code> → <code>args = [target] + args</code>，然后调用 <code>natives[method](args)</code></li>
+            <li><code>Function(id)</code> → 创建新帧，参数作为局部变量槽 0..N，压入帧栈</li>
+          </ul>
+        </li>
+      </ol>
+
+      <h3>Return 指令</h3>
+      <ol>
+        <li>弹出返回值</li>
+        <li>截断栈到当前帧 <code>base</code>（清理所有局部变量）</li>
+        <li>弹出当前帧</li>
+        <li>将返回值压入栈</li>
+        <li>若帧栈为空，整个脚本执行结束，返回结果</li>
+      </ol>
+
+      <h2 id="memory">内存模型</h2>
+
+      <h3>Value 内存布局</h3>
+      <p>Miloo 的 <code>Value</code> 是一个枚举，各变体大小经过精心设计：</p>
+      <table>
+        <tr><th>变体</th><th>Rust 内部表示</th><th>语义</th></tr>
+        <tr><td><code>Int(i64)</code></td><td>8 字节</td><td>内联</td></tr>
+        <tr><td><code>Float(f64)</code></td><td>8 字节</td><td>内联</td></tr>
+        <tr><td><code>Bool(bool)</code></td><td>1 字节（枚举对齐后更大）</td><td>内联</td></tr>
+        <tr><td><code>Str(Rc&lt;String&gt;)</code></td><td>Rc 指针（字长）</td><td>堆分配，引用计数</td></tr>
+        <tr><td><code>Vec(Rc&lt;RefCell&lt;Vec&lt;Value&gt;&gt;&gt;)</code></td><td>Rc 指针</td><td>堆分配，引用计数 + 内部可变性</td></tr>
+        <tr><td><code>Map(Rc&lt;RefCell&lt;IndexMap&lt;...&gt;&gt;&gt;)</code></td><td>Rc 指针</td><td>堆分配，引用计数 + 内部可变性</td></tr>
+        <tr><td><code>Function(usize)</code></td><td>usize</td><td>函数表索引</td></tr>
+        <tr><td><code>NativeFn(usize)</code></td><td>usize</td><td>原生函数表索引</td></tr>
+        <tr><td><code>BoundMethod { target, method }</code></td><td>Box + usize</td><td>堆分配 target，method 为索引</td></tr>
+      </table>
+
+      <h3>引用语义 vs 值语义</h3>
+      <p>Int、Float、Bool 是值语义（Copy/Clone 产生独立副本）。Str、Vec、Map 是引用语义（Clone 只增加 Rc 计数）。</p>
+
+      <h3>无 GC 策略</h3>
+      <p>Miloo 第一版使用 <code>Rc</code> 而非 Tracing GC。策略如下：</p>
+      <ul>
+        <li><strong>分配</strong>：Vec/Map/Str 创建时堆分配，由 <code>Rc</code> 管理</li>
+        <li><strong>释放</strong>：<code>Rc</code> 计数归零时自动释放</li>
+        <li><strong>循环引用</strong>：不支持。脚本层无法构造循环引用结构（无双向引用机制）</li>
+        <li><strong>栈数据</strong>：局部变量、临时表达式结果都在 VM 栈上，帧弹出时自动丢弃</li>
+      </ul>
+
+      <div class="callout warn">
+        <div class="callout-title">已知限制</div>
+        <p>若未来引入可修改的引用（如对象互相指向），需要升级为 Tracing GC 或 <code>Weak</code> 引用打破循环。</p>
+      </div>
+
+      <h3>栈管理</h3>
+      <p>VM 使用单一连续栈：</p>
+<pre><code class="language-text">[ 全局帧局部变量 | 帧1局部变量 | 帧2局部变量 | 临时表达式结果 ]
+                 ^base0       ^base1       ^base2       ^stack_top</code></pre>
+      <p><code>Call</code> 在 <code>stack.len()</code> 处创建新 <code>base</code>。<code>Return</code> 截断到当前 <code>base</code> 并弹出帧。</p>
+
+      <h2 id="prototype">原型链实现</h2>
+
+      <h3>原型表构建</h3>
+      <p>VM 初始化时，从 <code>modules</code> 中自动提取原型：</p>
+<pre><code class="language-rust">for (mod_name, mod_val) in &modules {
+    if let Value::Map(m) = mod_val {
+        let mut proto = HashMap::new();
+        for (k, v) in m.borrow().iter() {
+            if let Value::NativeFn(id) = v {
+                proto.insert(k.clone(), *id);
+            }
+        }
+        prototypes.insert(mod_name.clone(), proto);
+    }
+}</code></pre>
+
+      <h3>GetField 执行流程</h3>
+      <ol>
+        <li>若为 <code>Map</code>：先查自身字段，命中则返回；否则查 <code>"map"</code> 原型</li>
+        <li>若为 <code>Vec</code>：查 <code>"vec"</code> 原型</li>
+        <li>若为 <code>Str</code>：查 <code>"str"</code> 原型（预留）</li>
+        <li>原型命中 → 返回 <code>BoundMethod { target: Box::new(value), method: id }</code></li>
+        <li>未命中 → 报错（Vec/Str）或返回 Null（Map）</li>
+      </ol>
+
+      <h3>BoundMethod 调用</h3>
+      <p><code>Call</code> 遇到 <code>BoundMethod</code> 时：</p>
+<pre><code class="language-rust">Value::BoundMethod { target, method } => {
+    let mut method_args = vec![*target];
+    method_args.extend(args);
+    let result = (self.natives[method])(method_args);
+    self.stack.push(result);
+}</code></pre>
+      <p>这样 <code>vec_1.push(4)</code> 实际调用 <code>push([vec_1, 4])</code>，与 <code>vec.push(vec_1, 4)</code> 的原生实现完全一致。</p>
+
+      <h2 id="errors">错误处理链路</h2>
+
+      <p>Miloo 的错误分为四个严格阶段，每个阶段产生不同的错误类型：</p>
+
+      <table>
+        <tr><th>阶段</th><th>错误类型</th><th>典型原因</th></tr>
+        <tr><td>词法</td><td><code>MilooError::Lexer</code></td><td>非法字符、未闭合字符串</td></tr>
+        <tr><td>解析</td><td><code>MilooError::Parse</code></td><td>语法错误、缺少括号/分号</td></tr>
+        <tr><td>编译</td><td><code>MilooError::Compile</code></td><td><code>?</code> 在全局作用域、非法赋值目标</td></tr>
+        <tr><td>运行时</td><td><code>MilooError::Runtime</code></td><td>未定义变量、类型错误、索引越界、除零</td></tr>
+      </table>
+
+      <h3>脚本层 vs Rust 层错误隔离</h3>
+      <p>脚本层的 <code>Ok/Err</code> 值与 Rust 层的 <code>MilooError</code> 完全隔离：</p>
+      <ul>
+        <li><code>Value::Err(e)</code> 是正常值，不会导致 Rust panic</li>
+        <li><code>?</code> 操作符只在当前 VM 帧内传播，不会跨 Rust 调用栈 unwind</li>
+        <li>Rust 宿主永远收到 <code>Result&lt;Value, MilooError&gt;</code></li>
+      </ul>
+
+      <div class="page-footer">
+        <a href="design.html">← 设计决策</a>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script src="js/highlight.js"></script>
+</body>
+</html>

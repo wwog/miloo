@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Miloo — 轻量嵌入式脚本语言</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div class="overlay"></div>
+<button class="menu-toggle" aria-label="Toggle menu">☰</button>
+
+<div class="container">
+  <aside class="sidebar">
+    <div class="sidebar-header">
+      <a href="index.html">
+        <div class="logo"><span class="logo-icon">M</span> Miloo</div>
+        <div class="version">v0.1.0</div>
+      </a>
+    </div>
+    <nav class="sidebar-nav">
+      <div class="nav-group">
+        <div class="nav-group-title">概览</div>
+        <a class="nav-item active" href="index.html">介绍</a>
+        <a class="nav-item" href="getting-started.html">快速开始</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">参考</div>
+        <a class="nav-item" href="syntax.html">语法</a>
+        <a class="nav-item" href="types.html">类型系统</a>
+        <a class="nav-item" href="stdlib.html">标准库</a>
+        <a class="nav-item" href="rust-interop.html">Rust 交互</a>
+        <a class="nav-item" href="design.html">设计决策</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">进阶</div>
+        <a class="nav-item" href="internals.html">实现指南</a>
+      </div>
+    </nav>
+    <div class="sidebar-footer">
+      Miloo 使用 MIT 许可证开源
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="content">
+      <div class="hero">
+        <h1>Miloo</h1>
+        <p class="hero-sub">Rust 实现的轻量嵌入式脚本语言。动态类型、确定性语义、高性能字节码 VM，零外部依赖。</p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="getting-started.html">快速开始 →</a>
+          <a class="btn btn-secondary" href="https://github.com/wwog/miloo" target="_blank">GitHub</a>
+        </div>
+      </div>
+
+      <h2>为什么选择 Miloo</h2>
+      <div class="features">
+        <div class="feature">
+          <h3>⚡ 高性能字节码 VM</h3>
+          <p>编译为紧凑字节码，基于寄存器风格的栈 VM 执行。快路径无动态分派，字符串常量池 intern 去重。</p>
+        </div>
+        <div class="feature">
+          <h3>🔒 确定性语义</h3>
+          <p>无隐式类型转换陷阱，无 upvalue 闭包，函数级作用域（类 JS var）。行为可预测，易于嵌入调试。</p>
+        </div>
+        <div class="feature">
+          <h3>🔗 无缝 Rust 集成</h3>
+          <p>通过 <code>Engine</code> API 一行代码嵌入宿主。注册原生函数、模块简单直观，类型映射透明。</p>
+        </div>
+        <div class="feature">
+          <h3>🪶 轻量无依赖</h3>
+          <p>纯 Rust 实现，不依赖 JIT、LLVM 或复杂 GC。Vec/Map 基于 Rc&lt;RefCell&gt;，编译产物小巧。</p>
+        </div>
+      </div>
+
+      <h2>示例</h2>
+      <p>以下是 Miloo 脚本的一个典型示例：</p>
+<pre><code class="language-miloo">fn fib(n) {
+    if n <= 1 { return n }
+    fib(n - 1) + fib(n - 2)
+}
+
+v = [1, 2, 3]
+v.push(4)
+print(v.len())   // 4
+
+m = {"name": "Miloo", "year": 2024}
+m.set("version", "0.1.0")
+print(m.get("name"))
+</code></pre>
+
+      <h2>嵌入 Rust</h2>
+      <p>Miloo 设计为可嵌入的脚本层。在 Rust 中启动引擎并执行脚本只需几行代码：</p>
+<pre><code class="language-rust">use miloo::Engine;
+
+let mut engine = Engine::new();
+engine.eval(r#"
+    fn greet(name) { "Hello, " + name }
+    greet("Miloo")
+"#).unwrap();
+</code></pre>
+
+      <div class="page-footer">
+        Miloo 文档 · 由 <a href="https://github.com/wwog/miloo">Miloo 项目</a> 维护
+      </div>
+    </div>
+  </main>
+</div>
+
+<script src="js/highlight.js"></script>
+</body>
+</html>

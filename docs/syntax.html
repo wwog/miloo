@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>语法参考 — Miloo</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div class="overlay"></div>
+<button class="menu-toggle" aria-label="Toggle menu">☰</button>
+
+<div class="container">
+  <aside class="sidebar">
+    <div class="sidebar-header">
+      <a href="index.html">
+        <div class="logo"><span class="logo-icon">M</span> Miloo</div>
+        <div class="version">v0.1.0</div>
+      </a>
+    </div>
+    <nav class="sidebar-nav">
+      <div class="nav-group">
+        <div class="nav-group-title">概览</div>
+        <a class="nav-item" href="index.html">介绍</a>
+        <a class="nav-item" href="getting-started.html">快速开始</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">参考</div>
+        <a class="nav-item active" href="syntax.html">语法</a>
+        <a class="nav-item" href="types.html">类型系统</a>
+        <a class="nav-item" href="stdlib.html">标准库</a>
+        <a class="nav-item" href="rust-interop.html">Rust 交互</a>
+        <a class="nav-item" href="design.html">设计决策</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">进阶</div>
+        <a class="nav-item" href="internals.html">实现指南</a>
+      </div>
+    </nav>
+    <div class="sidebar-footer">
+      Miloo 使用 MIT 许可证开源
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="content">
+      <h1>语法参考</h1>
+
+      <div class="toc">
+        <div class="toc-title">目录</div>
+        <ul>
+          <li><a href="#basics">基础语法</a></li>
+          <li><a href="#literals">字面量</a></li>
+          <li><a href="#variables">变量</a></li>
+          <li><a href="#operators">运算符</a></li>
+          <li><a href="#control">控制流</a></li>
+          <li><a href="#functions">函数</a></li>
+          <li><a href="#collections">集合</a></li>
+          <li><a href="#error">错误处理</a></li>
+          <li><a href="#modules">模块</a></li>
+        </ul>
+      </div>
+
+      <h2 id="basics">基础语法</h2>
+      <p>Miloo 使用自动分号插入（ASI）。在以下 token 后的换行会被视为语句结束：</p>
+      <ul>
+        <li>标识符、字面量</li>
+        <li><code>)</code>、<code>]</code>、<code>}</code></li>
+        <li><code>break</code>、<code>continue</code>、<code>return</code></li>
+      </ul>
+
+      <h2 id="literals">字面量</h2>
+      <table>
+        <tr><th>类型</th><th>示例</th><th>说明</th></tr>
+        <tr><td>整数</td><td><code>42</code>, <code>-7</code></td><td>64 位有符号整数</td></tr>
+        <tr><td>浮点数</td><td><code>3.14</code>, <code>-0.5</code></td><td>64 位双精度浮点</td></tr>
+        <tr><td>字符串</td><td><code>"hello"</code></td><td>双引号包围，支持 <code>\n</code>、<code>\\</code>、<code>\"</code></td></tr>
+        <tr><td>布尔</td><td><code>true</code>, <code>false</code></td><td></td></tr>
+        <tr><td>空值</td><td><code>null</code></td><td>表示缺失值</td></tr>
+      </table>
+
+      <h2 id="variables">变量</h2>
+      <p>Miloo 使用函数级作用域（类 JavaScript <code>var</code>）。变量无需声明，首次赋值即创建。</p>
+<pre><code class="language-miloo">x = 10        // 创建变量 x
+x = 20        // 重新赋值
+
+fn foo() {
+    if true {
+        y = 1   // y 属于整个 foo，不是块级作用域
+    }
+    print(y)    // 合法，值为 1
+}
+</code></pre>
+
+      <div class="callout warn">
+        <div class="callout-title">注意</div>
+        <p>函数内先读后赋同名变量，读取到 <code>null</code>。这是函数级作用域预扫描的已知行为，与 JS <code>var</code> 提升一致。</p>
+      </div>
+
+      <h2 id="operators">运算符</h2>
+      <table>
+        <tr><th>优先级</th><th>运算符</th><th>说明</th></tr>
+        <tr><td>1</td><td><code>||</code></td><td>逻辑或（短路）</td></tr>
+        <tr><td>2</td><td><code>&&</code></td><td>逻辑与（短路）</td></tr>
+        <tr><td>3</td><td><code>==</code> <code>!=</code></td><td>等于 / 不等于</td></tr>
+        <tr><td>4</td><td><code>&gt;</code> <code>&lt;</code> <code>&gt;=</code> <code>&lt;=</code></td><td>比较</td></tr>
+        <tr><td>5</td><td><code>+</code> <code>-</code></td><td>加减。字符串 + 字符串 = 拼接</td></tr>
+        <tr><td>6</td><td><code>*</code> <code>/</code> <code>%</code></td><td>乘除模</td></tr>
+        <tr><td>7</td><td><code>-</code> <code>!</code></td><td>前缀负号、逻辑非</td></tr>
+        <tr><td>8</td><td><code>()</code> <code>[]</code> <code>.</code></td><td>函数调用、下标、成员访问</td></tr>
+      </table>
+
+      <h2 id="control">控制流</h2>
+
+      <h3>if / else</h3>
+<pre><code class="language-miloo">if x > 0 {
+    print("positive")
+} else if x < 0 {
+    print("negative")
+} else {
+    print("zero")
+}
+
+// if 也可以作为表达式
+result = if a > b { a } else { b }
+</code></pre>
+
+      <h3>while</h3>
+<pre><code class="language-miloo">i = 0
+while i < 10 {
+    print(i)
+    i = i + 1
+}
+</code></pre>
+
+      <h3>break / continue</h3>
+<pre><code class="language-miloo">while true {
+    if done { break }
+    if skip { continue }
+    work()
+}
+</code></pre>
+
+      <h2 id="functions">函数</h2>
+      <p>函数是表达式，不捕获外层局部变量（无 upvalue）。</p>
+
+      <h3>定义与调用</h3>
+<pre><code class="language-miloo">fn add(a, b) {
+    a + b
+}
+
+result = add(3, 4)
+
+// 匿名函数
+mul = fn(a, b) { a * b }
+result = mul(2, 5)
+</code></pre>
+
+      <h3>return</h3>
+<pre><code class="language-miloo">fn max(a, b) {
+    if a > b { return a }
+    b
+}
+</code></pre>
+
+      <h2 id="collections">集合</h2>
+
+      <h3>Vec</h3>
+<pre><code class="language-miloo">v = [1, 2, 3]
+v.push(4)
+print(v[0])     // 1
+print(v.len())  // 4
+</code></pre>
+
+      <h3>Map</h3>
+<pre><code class="language-miloo">m = {"name": "Miloo", "year": 2024}
+m.version = "0.1.0"
+print(m.name)        // Miloo
+print(m.get("year")) // 2024
+</code></pre>
+
+      <div class="callout info">
+        <div class="callout-title">引用语义</div>
+        <p>Vec 和 Map 是引用语义（<code>Rc&lt;RefCell&gt;</code>）。赋值共享引用，修改会影响所有引用。</p>
+      </div>
+
+      <h2 id="error">错误处理</h2>
+      <p>Miloo 脚本层使用 <code>Ok</code> / <code>Err</code> 值模型。<code>?</code> 操作符用于便捷传播错误。</p>
+<pre><code class="language-miloo">fn might_fail(x) {
+    if x < 0 { return Err("negative") }
+    Ok(x * 2)
+}
+
+fn caller(x) {
+    val = might_fail(x)?   // 若 Err，当前函数立即返回该 Err
+    val + 1
+}
+</code></pre>
+
+      <div class="callout warn">
+        <div class="callout-title">限制</div>
+        <p><code>?</code> 只能在函数体内使用。全局作用域使用 <code>?</code> 会产生编译错误。</p>
+      </div>
+
+      <h2 id="modules">模块</h2>
+      <p>Miloo 的 <code>import</code> 仅引入预注册的原生模块，不支持文件系统 import。</p>
+<pre><code class="language-miloo">import sys
+import vec
+import map
+
+sys.print("hello")
+v = [1, 2, 3]
+vec.push(v, 4)
+</code></pre>
+
+      <div class="page-footer">
+        <a href="getting-started.html">← 快速开始</a> · <a href="types.html">类型系统 →</a>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script src="js/highlight.js"></script>
+</body>
+</html>

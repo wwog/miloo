@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>语法分析 — Miloo 实现指南</title>
+<link rel="stylesheet" href="../css/style.css">
+</head>
+<body>
+<div class="overlay"></div>
+<button class="menu-toggle" aria-label="Toggle menu">☰</button>
+
+<div class="container">
+  <aside class="sidebar">
+    <div class="sidebar-header">
+      <a href="../index.html">
+        <div class="logo"><span class="logo-icon">M</span> Miloo</div>
+        <div class="version">v0.1.0</div>
+      </a>
+    </div>
+    <nav class="sidebar-nav">
+      <div class="nav-group">
+        <div class="nav-group-title">概览</div>
+        <a class="nav-item" href="../index.html">介绍</a>
+        <a class="nav-item" href="../getting-started.html">快速开始</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">参考</div>
+        <a class="nav-item" href="../syntax.html">语法</a>
+        <a class="nav-item" href="../types.html">类型系统</a>
+        <a class="nav-item" href="../stdlib.html">标准库</a>
+        <a class="nav-item" href="../rust-interop.html">Rust 交互</a>
+        <a class="nav-item" href="../design.html">设计决策</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">进阶 · 实现指南</div>
+        <a class="nav-item" href="index.html">总览</a>
+        <a class="nav-item" href="lexer.html">词法分析</a>
+        <a class="nav-item active" href="parser.html">语法分析</a>
+        <a class="nav-item" href="compiler.html">编译器</a>
+        <a class="nav-item" href="bytecode.html">字节码</a>
+        <a class="nav-item" href="vm.html">虚拟机</a>
+        <a class="nav-item" href="memory.html">内存模型</a>
+        <a class="nav-item" href="prototype.html">原型链实现</a>
+        <a class="nav-item" href="errors.html">错误处理</a>
+      </div>
+    </nav>
+    <div class="sidebar-footer">Miloo 使用 MIT 许可证开源</div>
+  </aside>
+
+  <main class="main">
+    <div class="content">
+      <h1>语法分析</h1>
+      <p>语法分析将 Token 流转换为抽象语法树（AST）。Miloo 使用 Pratt 解析器，位于 <code>src/parser/mod.rs</code>。</p>
+
+      <div class="toc">
+        <div class="toc-title">目录</div>
+        <ul>
+          <li><a href="#pratt">Pratt 解析器</a></li>
+          <li><a href="#precedence">优先级表</a></li>
+          <li><a href="#assignment">赋值处理</a></li>
+          <li><a href="#ast">AST 设计</a></li>
+        </ul>
+      </div>
+
+      <h2 id="pratt">Pratt 解析器</h2>
+      <p>Pratt 解析器（自上而下运算符优先级解析）的核心思想是为每个运算符赋予<strong>绑定幂（binding power）</strong>。解析器根据左侧已解析表达式的优先级和右侧下一个运算符的优先级，决定是将新运算符与左侧组合，还是将右侧作为独立子表达式先解析。</p>
+
+      <p>主循环逻辑：</p>
+<pre><code class="language-rust">fn parse_expr(&mut self, min_bp: u8) -> Result<Expr, String> {
+    let mut lhs = self.parse_prefix()?;   // 解析前缀（字面量、变量、() 等）
+
+    loop {
+        // 赋值 = 是右结合最低优先级，单独处理
+        if next_token == Eq { ... }
+
+        let (left_bp, right_bp) = self.infix_bp();
+        if left_bp < min_bp { break; }
+
+        lhs = self.parse_infix(lhs, (left_bp, right_bp))?;
+    }
+
+    // 后缀 ?（Try）
+    while next_token == Question {
+        lhs = Expr::Try(Box::new(lhs));
+    }
+
+    Ok(lhs)
+}</code></pre>
+
+      <h2 id="precedence">优先级表</h2>
+      <table>
+        <tr><th>优先级</th><th>运算符 / 构造</th><th>结合性</th></tr>
+        <tr><td>1</td><td><code>||</code></td><td>左结合</td></tr>
+        <tr><td>2</td><td><code>&&</code></td><td>左结合</td></tr>
+        <tr><td>3</td><td><code>==</code> <code>!=</code></td><td>左结合</td></tr>
+        <tr><td>4</td><td><code>&gt;</code> <code>&lt;</code> <code>&gt;=</code> <code>&lt;=</code></td><td>左结合</td></tr>
+        <tr><td>5</td><td><code>+</code> <code>-</code></td><td>左结合</td></tr>
+        <tr><td>6</td><td><code>*</code> <code>/</code> <code>%</code></td><td>左结合</td></tr>
+        <tr><td>7</td><td>前缀 <code>-</code> <code>!</code></td><td>右结合</td></tr>
+        <tr><td>8</td><td>后缀 <code>()</code> <code>[]</code> <code>.</code></td><td>左结合</td></tr>
+      </table>
+
+      <p>优先级数值越高，绑定越紧密。后缀调用/下标/成员访问（优先级 8）高于前缀负号（优先级 7），因此 <code>-a.b</code> 被解析为 <code>-(a.b)</code> 而非 <code>(-a).b</code>。</p>
+
+      <h2 id="assignment">赋值处理</h2>
+      <p>赋值不是通过 Pratt 中缀表处理的，而是在主循环中单独检测 <code>=</code> token。左侧必须是以下三种形式之一：</p>
+      <ul>
+        <li><code>Var(name)</code> → <code>Assign { name, value }</code></li>
+        <li><code>Index { target, index }</code> → <code>IndexAssign { target, index, value }</code></li>
+        <li><code>Member { target, name }</code> → <code>FieldAssign { target, name, value }</code></li>
+      </ul>
+      <p>其他左侧表达式会报编译错误。</p>
+
+      <h2 id="ast">AST 设计</h2>
+      <p>AST 是两个极简的枚举：<code>Expr</code>（表达式）和 <code>Stmt</code>（语句）。无位置信息、无类型注解，追求最小内存占用。</p>
+
+      <h3>Expr</h3>
+<pre><code class="language-rust">pub enum Expr {
+    Int(i64), Float(f64), Bool(bool), Str(String), Null,
+    Var(String),
+
+    Binary { op: BinOp, left: Box&lt;Expr&gt;, right: Box&lt;Expr&gt; },
+    Unary  { op: UnOp,  expr: Box&lt;Expr&gt; },
+
+    Assign      { name: String, value: Box&lt;Expr&gt; },
+    IndexAssign { target: Box&lt;Expr&gt;, index: Box&lt;Expr&gt;, value: Box&lt;Expr&gt; },
+    FieldAssign { target: Box&lt;Expr&gt;, name: String, value: Box&lt;Expr&gt; },
+
+    Call   { callee: Box&lt;Expr&gt;, args: Vec&lt;Expr&gt; },
+    Fn     { params: Vec&lt;String&gt;, body: Vec&lt;Stmt&gt; },
+
+    If     { cond: Box&lt;Expr&gt;, then: Vec&lt;Stmt&gt;, else_: Vec&lt;Stmt&gt; },
+    While  { cond: Box&lt;Expr&gt;, body: Vec&lt;Stmt&gt; },
+
+    Index  { target: Box&lt;Expr&gt;, index: Box&lt;Expr&gt; },
+    Member { target: Box&lt;Expr&gt;, name: String },
+
+    Vec(Vec&lt;Expr&gt;),
+    Map(Vec&lt;(String, Expr)&gt;),
+
+    Try(Box&lt;Expr&gt;),
+}</code></pre>
+
+      <h3>Stmt</h3>
+<pre><code class="language-rust">pub enum Stmt {
+    Expr(Expr),
+    Return(Option&lt;Expr&gt;),
+    Break,
+    Continue,
+    Import(String),
+}</code></pre>
+
+      <div class="callout info">
+        <div class="callout-title">设计要点</div>
+        <p>AST 不保存源码位置，错误行号由编译器在遍历 AST 时同步追踪。所有子表达式使用 <code>Box&lt;Expr&gt;</code> 避免递归类型无限大小。<code>Fn</code> 是表达式而非语句，允许匿名函数和闭包（虽然无 upvalue）。</p>
+      </div>
+
+      <div class="page-footer">
+        <a href="lexer.html">← 词法分析</a> · <a href="compiler.html">编译器 →</a>
+      </div>
+    </div>
+  </main>
+</div>
+<script src="../js/highlight.js"></script>
+</body>
+</html>

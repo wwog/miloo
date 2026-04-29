@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>标准库 — Miloo</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div class="overlay"></div>
+<button class="menu-toggle" aria-label="Toggle menu">☰</button>
+
+<div class="container">
+  <aside class="sidebar">
+    <div class="sidebar-header">
+      <a href="index.html">
+        <div class="logo"><span class="logo-icon">M</span> Miloo</div>
+        <div class="version">v0.1.0</div>
+      </a>
+    </div>
+    <nav class="sidebar-nav">
+      <div class="nav-group">
+        <div class="nav-group-title">概览</div>
+        <a class="nav-item" href="index.html">介绍</a>
+        <a class="nav-item" href="getting-started.html">快速开始</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">参考</div>
+        <a class="nav-item" href="syntax.html">语法</a>
+        <a class="nav-item" href="types.html">类型系统</a>
+        <a class="nav-item active" href="stdlib.html">标准库</a>
+        <a class="nav-item" href="rust-interop.html">Rust 交互</a>
+        <a class="nav-item" href="design.html">设计决策</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">进阶</div>
+        <a class="nav-item" href="internals.html">实现指南</a>
+      </div>
+    </nav>
+    <div class="sidebar-footer">
+      Miloo 使用 MIT 许可证开源
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="content">
+      <h1>标准库</h1>
+
+      <div class="toc">
+        <div class="toc-title">目录</div>
+        <ul>
+          <li><a href="#sys">sys</a></li>
+          <li><a href="#vec">vec</a></li>
+          <li><a href="#map">map</a></li>
+          <li><a href="#prototype">原型方法调用</a></li>
+          <li><a href="#extend">扩展标准库</a></li>
+        </ul>
+      </div>
+
+      <p>Miloo 的标准库是最小化的原生函数集合，通过模块注入。所有标准库模块都预注册在引擎中，使用 <code>import</code> 引入。</p>
+
+      <h2 id="sys">sys</h2>
+      <p>系统级基础函数。</p>
+
+      <h3>sys.print(v)</h3>
+      <div class="sig"><span class="sig-name">print</span>(v: <em>any</em>) → <em>null</em></div>
+      <p>将值格式化为字符串并打印到 stdout，后跟换行。</p>
+<pre><code class="language-miloo">import sys
+sys.print("Hello, Miloo")
+sys.print([1, 2, 3])   // [1, 2, 3]
+</code></pre>
+
+      <h2 id="vec">vec</h2>
+      <p>动态数组操作。</p>
+
+      <h3>vec.push(vec, value)</h3>
+      <div class="sig"><span class="sig-name">push</span>(vec: <em>Vec</em>, value: <em>any</em>) → <em>null</em></div>
+      <p>在数组末尾追加一个元素。</p>
+<pre><code class="language-miloo">import vec
+v = [1, 2]
+vec.push(v, 3)
+</code></pre>
+
+      <h3>vec.pop(vec)</h3>
+      <div class="sig"><span class="sig-name">pop</span>(vec: <em>Vec</em>) → <em>any</em></div>
+      <p>弹出并返回数组最后一个元素。若数组为空返回 <code>null</code>。</p>
+<pre><code class="language-miloo">import vec
+v = [1, 2, 3]
+last = vec.pop(v)   // 3
+</code></pre>
+
+      <h3>vec.len(vec)</h3>
+      <div class="sig"><span class="sig-name">len</span>(vec: <em>Vec</em>) → <em>Int</em></div>
+      <p>返回数组元素个数。</p>
+<pre><code class="language-miloo">import vec
+vec.len([1, 2, 3])   // 3
+</code></pre>
+
+      <h2 id="map">map</h2>
+      <p>字典操作。</p>
+
+      <h3>map.get(map, key)</h3>
+      <div class="sig"><span class="sig-name">get</span>(map: <em>Map</em>, key: <em>Str</em>) → <em>any</em></div>
+      <p>根据键获取值。键不存在时返回 <code>null</code>。</p>
+<pre><code class="language-miloo">import map
+m = {"a": 1}
+val = map.get(m, "a")   // 1
+</code></pre>
+
+      <h3>map.set(map, key, value)</h3>
+      <div class="sig"><span class="sig-name">set</span>(map: <em>Map</em>, key: <em>Str</em>, value: <em>any</em>) → <em>null</em></div>
+      <p>设置键值对。若键已存在则覆盖。</p>
+
+      <h3>map.keys(map)</h3>
+      <div class="sig"><span class="sig-name">keys</span>(map: <em>Map</em>) → <em>Vec&lt;Str&gt;</em></div>
+      <p>返回包含所有键的数组，顺序与插入顺序一致。</p>
+<pre><code class="language-miloo">import map
+m = {"x": 1, "y": 2}
+ks = map.keys(m)   // ["x", "y"]
+</code></pre>
+
+      <h2 id="prototype">原型方法调用</h2>
+      <p>除了模块函数式调用，Miloo 支持直接在值上调用方法（类似 JavaScript 原型链）：</p>
+
+      <table>
+        <tr><th>模块调用（旧）</th><th>原型调用（新）</th></tr>
+        <tr><td><code>vec.push(v, 4)</code></td><td><code>v.push(4)</code></td></tr>
+        <tr><td><code>vec.pop(v)</code></td><td><code>v.pop()</code></td></tr>
+        <tr><td><code>vec.len(v)</code></td><td><code>v.len()</code></td></tr>
+        <tr><td><code>map.get(m, "k")</code></td><td><code>m.get("k")</code></td></tr>
+        <tr><td><code>map.set(m, "k", 1)</code></td><td><code>m.set("k", 1)</code></td></tr>
+        <tr><td><code>map.keys(m)</code></td><td><code>m.keys()</code></td></tr>
+      </table>
+
+      <div class="callout info">
+        <div class="callout-title">实现原理</div>
+        <p>当执行 <code>v.push(4)</code> 时，VM 的 <code>GetField</code> 发现 <code>v</code> 是 Vec 且 <code>"push"</code> 在 <code>"vec"</code> 原型中存在，于是返回一个 <code>BoundMethod</code>。该值内部绑定了 <code>v</code> 和 push 的 NativeFnId。随后 <code>Call</code> 指令自动将 <code>v</code> 插入参数列表首位，调用原生实现。</p>
+      </div>
+
+      <h2 id="extend">扩展标准库</h2>
+      <p>你可以通过 Rust 注册自定义模块来扩展标准库：</p>
+<pre><code class="language-rust">engine.register_module("math", vec![
+    ("abs", Box::new(|args| {
+        if let Some(Value::Int(n)) = args.first() {
+            return Value::Int(n.abs());
+        }
+        if let Some(Value::Float(f)) = args.first() {
+            return Value::Float(f.abs());
+        }
+        Value::Null
+    })),
+    ("max", Box::new(|args| {
+        match (&args[0], &args[1]) {
+            (Value::Int(a), Value::Int(b)) => Value::Int(*a.max(b)),
+            (Value::Float(a), Value::Float(b)) => Value::Float(a.max(*b)),
+            _ => Value::Null,
+        }
+    })),
+]);
+</code></pre>
+
+      <p>注册后脚本中可以：</p>
+<pre><code class="language-miloo">import math
+math.abs(-5)      // 5
+math.max(3, 7)    // 7
+</code></pre>
+
+      <div class="callout info">
+        <div class="callout-title">扩展原型方法</div>
+        <p>通过 <code>register_module</code> 添加的模块，如果模块名与已有内置类型名（如 <code>"vec"</code>）相同，其函数会自动合并到该类型的原型中。利用这一机制可以无缝扩展内置类型的方法。</p>
+        <p>若只需暴露单个函数，建议使用 <code>engine.register(name, f)</code>，脚本中可直接 <code>name(args)</code> 调用，无需 import。</p>
+      </div>
+
+      <div class="page-footer">
+        <a href="types.html">← 类型系统</a> · <a href="rust-interop.html">Rust 交互 →</a>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script src="js/highlight.js"></script>
+</body>
+</html>

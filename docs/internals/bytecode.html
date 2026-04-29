@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>字节码 — Miloo 实现指南</title>
+<link rel="stylesheet" href="../css/style.css">
+</head>
+<body>
+<div class="overlay"></div>
+<button class="menu-toggle" aria-label="Toggle menu">☰</button>
+
+<div class="container">
+  <aside class="sidebar">
+    <div class="sidebar-header">
+      <a href="../index.html">
+        <div class="logo"><span class="logo-icon">M</span> Miloo</div>
+        <div class="version">v0.1.0</div>
+      </a>
+    </div>
+    <nav class="sidebar-nav">
+      <div class="nav-group">
+        <div class="nav-group-title">概览</div>
+        <a class="nav-item" href="../index.html">介绍</a>
+        <a class="nav-item" href="../getting-started.html">快速开始</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">参考</div>
+        <a class="nav-item" href="../syntax.html">语法</a>
+        <a class="nav-item" href="../types.html">类型系统</a>
+        <a class="nav-item" href="../stdlib.html">标准库</a>
+        <a class="nav-item" href="../rust-interop.html">Rust 交互</a>
+        <a class="nav-item" href="../design.html">设计决策</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">进阶 · 实现指南</div>
+        <a class="nav-item" href="index.html">总览</a>
+        <a class="nav-item" href="lexer.html">词法分析</a>
+        <a class="nav-item" href="parser.html">语法分析</a>
+        <a class="nav-item" href="compiler.html">编译器</a>
+        <a class="nav-item active" href="bytecode.html">字节码</a>
+        <a class="nav-item" href="vm.html">虚拟机</a>
+        <a class="nav-item" href="memory.html">内存模型</a>
+        <a class="nav-item" href="prototype.html">原型链实现</a>
+        <a class="nav-item" href="errors.html">错误处理</a>
+      </div>
+    </nav>
+    <div class="sidebar-footer">Miloo 使用 MIT 许可证开源</div>
+  </aside>
+
+  <main class="main">
+    <div class="content">
+      <h1>字节码</h1>
+      <p>字节码是编译器的输出、VM 的输入。Miloo 采用基于栈的字节码设计，位于 <code>src/bytecode/mod.rs</code>。</p>
+
+      <div class="toc">
+        <div class="toc-title">目录</div>
+        <ul>
+          <li><a href="#chunk">Chunk 结构</a></li>
+          <li><a href="#instructions">指令集</a></li>
+          <li><a href="#intern">字符串 Intern</a></li>
+        </ul>
+      </div>
+
+      <h2 id="chunk">Chunk 结构</h2>
+      <p>每个函数（包括顶层脚本）编译后产生一个 Chunk：</p>
+<pre><code class="language-rust">pub struct Chunk {
+    pub code:      Vec&lt;OpCode&gt;,      // 指令序列
+    pub constants: Vec&lt;Value&gt;,       // 常量池（字符串已 intern）
+    pub lines:     Vec&lt;u32&gt;,         // 每条指令对应的源码行号
+}</code></pre>
+
+      <p>三个数组等长，通过索引一一对应。行号信息用于运行时错误报告。</p>
+
+      <h2 id="instructions">指令集</h2>
+      <table>
+        <tr><th>指令</th><th>操作数</th><th>操作</th></tr>
+        <tr><td><code>Const(idx)</code></td><td>usize</td><td>压入 constants[idx]</td></tr>
+        <tr><td><code>LoadGlobal(idx)</code></td><td>usize</td><td>按常量池中的名字读取全局变量</td></tr>
+        <tr><td><code>StoreGlobal(idx)</code></td><td>usize</td><td>弹出栈顶存入全局变量</td></tr>
+        <tr><td><code>LoadLocal(slot)</code></td><td>usize</td><td>读取当前帧的局部变量槽</td></tr>
+        <tr><td><code>StoreLocal(slot)</code></td><td>usize</td><td>弹出栈顶存入局部变量槽</td></tr>
+        <tr><td><code>Add</code></td><td>—</td><td>二元加法</td></tr>
+        <tr><td><code>Sub</code></td><td>—</td><td>二元减法</td></tr>
+        <tr><td><code>Mul</code></td><td>—</td><td>二元乘法</td></tr>
+        <tr><td><code>Div</code></td><td>—</td><td>二元除法</td></tr>
+        <tr><td><code>Mod</code></td><td>—</td><td>取模</td></tr>
+        <tr><td><code>Eq</code></td><td>—</td><td>等于</td></tr>
+        <tr><td><code>Neq</code></td><td>—</td><td>不等于</td></tr>
+        <tr><td><code>Gt</code></td><td>—</td><td>大于</td></tr>
+        <tr><td><code>Lt</code></td><td>—</td><td>小于</td></tr>
+        <tr><td><code>Gte</code></td><td>—</td><td>大于等于</td></tr>
+        <tr><td><code>Lte</code></td><td>—</td><td>小于等于</td></tr>
+        <tr><td><code>Not</code></td><td>—</td><td>逻辑非</td></tr>
+        <tr><td><code>Neg</code></td><td>—</td><td>算术负号</td></tr>
+        <tr><td><code>Jump(addr)</code></td><td>usize</td><td>无条件跳转</td></tr>
+        <tr><td><code>JumpIfFalse(addr)</code></td><td>usize</td><td>弹出栈顶，若为 falsy 则跳转</td></tr>
+        <tr><td><code>Call(argc)</code></td><td>usize</td><td>弹出 callee 和 argc 个参数，调用</td></tr>
+        <tr><td><code>Return</code></td><td>—</td><td>弹出返回值，清理帧，压入结果</td></tr>
+        <tr><td><code>MakeVec(n)</code></td><td>usize</td><td>弹出 n 个值构造 Vec</td></tr>
+        <tr><td><code>MakeMap(n)</code></td><td>usize</td><td>弹出 2n 个值构造 Map</td></tr>
+        <tr><td><code>GetIndex</code></td><td>—</td><td>按下标读取</td></tr>
+        <tr><td><code>SetIndex</code></td><td>—</td><td>按下标赋值</td></tr>
+        <tr><td><code>GetField(idx)</code></td><td>usize</td><td>按字段名读取（查原型）</td></tr>
+        <tr><td><code>SetField(idx)</code></td><td>usize</td><td>按字段名赋值（仅 Map）</td></tr>
+        <tr><td><code>Try</code></td><td>—</td><td>解包 Ok 或当前帧返回 Err</td></tr>
+        <tr><td><code>Import(idx)</code></td><td>usize</td><td>压入预注册模块</td></tr>
+        <tr><td><code>Pop</code></td><td>—</td><td>丢弃栈顶</td></tr>
+        <tr><td><code>Dup</code></td><td>—</td><td>复制栈顶</td></tr>
+      </table>
+
+      <div class="callout info">
+        <div class="callout-title">注意</div>
+        <p><code>And</code> 和 <code>Or</code> 不单独设指令，短路逻辑通过 <code>JumpIfFalse</code> 实现。</p>
+      </div>
+
+      <h2 id="intern">字符串 Intern</h2>
+      <p>编译器在将字符串加入常量池时自动去重：</p>
+<pre><code class="language-rust">pub fn add_const(&mut self, val: Value) -> usize {
+    if let Value::Str(s) = &val {
+        for (i, c) in self.constants.iter().enumerate() {
+            if let Value::Str(cs) = c {
+                if cs == s { return i; }
+            }
+        }
+    }
+    self.constants.push(val);
+    self.constants.len() - 1
+}</code></pre>
+
+      <p>运行时 <code>GetField</code> / <code>SetField</code> 使用常量池索引直接定位字段名，无需字符串比较，字段访问为 O(1)。</p>
+
+      <div class="page-footer">
+        <a href="compiler.html">← 编译器</a> · <a href="vm.html">虚拟机 →</a>
+      </div>
+    </div>
+  </main>
+</div>
+<script src="../js/highlight.js"></script>
+</body>
+</html>

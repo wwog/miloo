@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>错误处理 — Miloo 实现指南</title>
+<link rel="stylesheet" href="../css/style.css">
+</head>
+<body>
+<div class="overlay"></div>
+<button class="menu-toggle" aria-label="Toggle menu">☰</button>
+
+<div class="container">
+  <aside class="sidebar">
+    <div class="sidebar-header">
+      <a href="../index.html">
+        <div class="logo"><span class="logo-icon">M</span> Miloo</div>
+        <div class="version">v0.1.0</div>
+      </a>
+    </div>
+    <nav class="sidebar-nav">
+      <div class="nav-group">
+        <div class="nav-group-title">概览</div>
+        <a class="nav-item" href="../index.html">介绍</a>
+        <a class="nav-item" href="../getting-started.html">快速开始</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">参考</div>
+        <a class="nav-item" href="../syntax.html">语法</a>
+        <a class="nav-item" href="../types.html">类型系统</a>
+        <a class="nav-item" href="../stdlib.html">标准库</a>
+        <a class="nav-item" href="../rust-interop.html">Rust 交互</a>
+        <a class="nav-item" href="../design.html">设计决策</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">进阶 · 实现指南</div>
+        <a class="nav-item" href="index.html">总览</a>
+        <a class="nav-item" href="lexer.html">词法分析</a>
+        <a class="nav-item" href="parser.html">语法分析</a>
+        <a class="nav-item" href="compiler.html">编译器</a>
+        <a class="nav-item" href="bytecode.html">字节码</a>
+        <a class="nav-item" href="vm.html">虚拟机</a>
+        <a class="nav-item" href="memory.html">内存模型</a>
+        <a class="nav-item" href="prototype.html">原型链实现</a>
+        <a class="nav-item active" href="errors.html">错误处理</a>
+      </div>
+    </nav>
+    <div class="sidebar-footer">Miloo 使用 MIT 许可证开源</div>
+  </aside>
+
+  <main class="main">
+    <div class="content">
+      <h1>错误处理</h1>
+      <p>Miloo 的错误分为两个层面：<strong>Rust 层编译/运行时错误</strong>（通过 <code>MilooError</code> 返回给宿主）和<strong>脚本层错误值</strong>（<code>Value::Ok / Value::Err</code>，通过 <code>?</code> 传播）。两者完全隔离。</p>
+
+      <div class="toc">
+        <div class="toc-title">目录</div>
+        <ul>
+          <li><a href="#types">错误类型</a></li>
+          <li><a href="#phases">四阶段错误链路</a></li>
+          <li><a href="#isolation">脚本层与 Rust 层隔离</a></li>
+          <li><a href="#propagation">脚本层错误传播（?）</a></li>
+          <li><a href="#host">宿主侧错误处理</a></li>
+        </ul>
+      </div>
+
+      <h2 id="types">错误类型</h2>
+      <p>所有错误统一用 <code>MilooError</code> 枚举表示：</p>
+<pre><code class="language-rust">pub enum MilooError {
+    Lexer   { msg: String, line: u32 },
+    Parse   { msg: String, line: u32 },
+    Compile { msg: String, line: u32 },
+    Runtime { msg: String, line: u32 },
+}
+
+impl std::fmt::Display for MilooError {
+    fn fmt(&amp;self, f: &amp;mut std::fmt::Formatter&lt;'_&gt;) -&gt; std::fmt::Result {
+        match self {
+            MilooError::Lexer   { msg, line } =&gt; write!(f, "[Lexer]   line {}: {}", line, msg),
+            MilooError::Parse   { msg, line } =&gt; write!(f, "[Parse]   line {}: {}", line, msg),
+            MilooError::Compile { msg, line } =&gt; write!(f, "[Compile] line {}: {}", line, msg),
+            MilooError::Runtime { msg, line } =&gt; write!(f, "[Runtime] line {}: {}", line, msg),
+        }
+    }
+}</code></pre>
+
+      <h2 id="phases">四阶段错误链路</h2>
+      <p>错误按编译管线的阶段严格区分：</p>
+      <table>
+        <tr><th>阶段</th><th>错误变体</th><th>典型原因</th></tr>
+        <tr>
+          <td>词法</td>
+          <td><code>MilooError::Lexer</code></td>
+          <td>非法字符、未闭合字符串字面量（如 <code>"hello</code> 缺少结尾引号）</td>
+        </tr>
+        <tr>
+          <td>解析</td>
+          <td><code>MilooError::Parse</code></td>
+          <td>语法错误、缺少括号/花括号、非法表达式结构</td>
+        </tr>
+        <tr>
+          <td>编译</td>
+          <td><code>MilooError::Compile</code></td>
+          <td><code>?</code> 在全局作用域使用（D4 约束）、赋值目标非法（如 <code>1 = x</code>）</td>
+        </tr>
+        <tr>
+          <td>运行时</td>
+          <td><code>MilooError::Runtime</code></td>
+          <td>未定义变量、类型错误（如整数加布尔值）、下标越界、除零、参数数量不匹配</td>
+        </tr>
+      </table>
+
+      <p>各阶段的错误均携带 <code>line: u32</code>，指向出错的源码行号：</p>
+      <ul>
+        <li>词法错误：Lexer 在扫描时记录当前行号</li>
+        <li>解析错误：Parser 从当前 Token 的行号获取</li>
+        <li>编译错误：编译器遍历 AST 时同步追踪行号（AST 本身不存位置，行号由 Lexer 产生的 Token 流携带）</li>
+        <li>运行时错误：VM 从当前帧的 <code>Chunk.lines[ip - 1]</code> 获取</li>
+      </ul>
+
+      <h2 id="isolation">脚本层与 Rust 层隔离</h2>
+      <p>Miloo 严格区分两类"错误"：</p>
+
+      <table>
+        <tr><th>层面</th><th>表示</th><th>传播方式</th><th>宿主感知</th></tr>
+        <tr>
+          <td>脚本层错误值</td>
+          <td><code>Value::Err(Box&lt;Value&gt;)</code></td>
+          <td>通过 <code>?</code> 在 VM 帧之间传播</td>
+          <td>作为正常 <code>Value</code> 返回，不触发 Rust 错误</td>
+        </tr>
+        <tr>
+          <td>Rust 层编译/运行时错误</td>
+          <td><code>MilooError</code></td>
+          <td>通过 Rust <code>Result</code> 向上传播</td>
+          <td><code>Engine::eval</code> 返回 <code>Err(MilooError)</code></td>
+        </tr>
+      </table>
+
+      <p>核心隔离原则：</p>
+      <ul>
+        <li><code>Value::Err(e)</code> 是一个合法的脚本值，不会引起 Rust panic 或 <code>MilooError</code>。</li>
+        <li><code>?</code> 操作符仅在当前 VM 帧内传播，不会展开 Rust 调用栈。</li>
+        <li>宿主永远从 <code>Engine::eval</code> 收到 <code>Result&lt;Value, MilooError&gt;</code>，对脚本层的 <code>Ok/Err</code> 值完全透明。</li>
+      </ul>
+
+<pre><code class="language-rust">// 宿主侧：Engine::eval 总是返回 Result&lt;Value, MilooError&gt;
+match engine.eval(source) {
+    Ok(Value::Ok(v))  =&gt; println!("脚本成功: {:?}", v),
+    Ok(Value::Err(e)) =&gt; println!("脚本返回 Err: {:?}", e),  // 正常值，非异常
+    Ok(other)         =&gt; println!("脚本返回: {:?}", other),
+    Err(e)            =&gt; eprintln!("引擎错误: {}", e),        // 编译/运行时错误
+}</code></pre>
+
+      <h2 id="propagation">脚本层错误传播（?）</h2>
+      <p><code>?</code> 后缀操作符编译为 <code>Try</code> 指令，行为如下：</p>
+      <ul>
+        <li><code>Value::Ok(v)</code>：解包内部值 <code>v</code>，压栈，继续执行。</li>
+        <li><code>Value::Err(e)</code>：当前函数立即返回 <code>Err(e)</code>（与 <code>Return</code> 逻辑相同，只是返回值固定为 <code>Err(e)</code>）。</li>
+        <li>其他值：透传，原样压栈（不视为错误）。</li>
+      </ul>
+
+      <p>多层传播示例：</p>
+<pre><code class="language-miloo">fn parse_int(s) {
+    // 假设 str.parse_int 返回 Ok(n) 或 Err("parse error")
+    str.parse_int(s)?   // 若为 Err，parse_int 立即返回 Err
+}
+
+fn run() {
+    n = parse_int("42")?   // 若 parse_int 返回 Err，run 也立即返回 Err
+    n * 2
+}
+</code></pre>
+
+      <div class="callout info">
+        <div class="callout-title">D4 编译期约束</div>
+        <p><code>?</code> 只能在函数体内使用。在全局作用域写 <code>foo()?</code> 会在编译阶段报错：<code>"'?' can only be used inside a function"</code>，不会到运行时才失败。</p>
+      </div>
+
+      <h2 id="host">宿主侧错误处理</h2>
+      <p>原生函数通过返回 <code>Value::Err</code> 向脚本传递可处理的错误，通过触发 Rust panic（谨慎使用）或让 VM 执行循环返回 <code>MilooError::Runtime</code> 表示不可恢复的错误。</p>
+
+<pre><code class="language-rust">engine.register("safe_div", |args| {
+    if let (Value::Int(a), Value::Int(b)) = (&amp;args[0], &amp;args[1]) {
+        if *b == 0 {
+            // 向脚本返回可处理的错误值
+            return Value::Err(Box::new(Value::Str(
+                Rc::new("division by zero".to_string())
+            )));
+        }
+        return Value::Ok(Box::new(Value::Int(a / b)));
+    }
+    Value::Null
+});</code></pre>
+
+      <p>脚本侧即可用 <code>?</code> 或 <code>if</code> 处理此错误：</p>
+<pre><code class="language-miloo">result = safe_div(10, 0)
+if result == Err("division by zero") {
+    sys.print("caught division by zero")
+}
+
+// 或使用 ? 传播
+n = safe_div(10, 2)?
+sys.print(n)
+</code></pre>
+
+      <div class="page-footer">
+        <a href="prototype.html">← 原型链实现</a>
+      </div>
+    </div>
+  </main>
+</div>
+<script src="../js/highlight.js"></script>
+</body>
+</html>

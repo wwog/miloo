@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>内存模型 — Miloo 实现指南</title>
+<link rel="stylesheet" href="../css/style.css">
+</head>
+<body>
+<div class="overlay"></div>
+<button class="menu-toggle" aria-label="Toggle menu">☰</button>
+
+<div class="container">
+  <aside class="sidebar">
+    <div class="sidebar-header">
+      <a href="../index.html">
+        <div class="logo"><span class="logo-icon">M</span> Miloo</div>
+        <div class="version">v0.1.0</div>
+      </a>
+    </div>
+    <nav class="sidebar-nav">
+      <div class="nav-group">
+        <div class="nav-group-title">概览</div>
+        <a class="nav-item" href="../index.html">介绍</a>
+        <a class="nav-item" href="../getting-started.html">快速开始</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">参考</div>
+        <a class="nav-item" href="../syntax.html">语法</a>
+        <a class="nav-item" href="../types.html">类型系统</a>
+        <a class="nav-item" href="../stdlib.html">标准库</a>
+        <a class="nav-item" href="../rust-interop.html">Rust 交互</a>
+        <a class="nav-item" href="../design.html">设计决策</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">进阶 · 实现指南</div>
+        <a class="nav-item" href="index.html">总览</a>
+        <a class="nav-item" href="lexer.html">词法分析</a>
+        <a class="nav-item" href="parser.html">语法分析</a>
+        <a class="nav-item" href="compiler.html">编译器</a>
+        <a class="nav-item" href="bytecode.html">字节码</a>
+        <a class="nav-item" href="vm.html">虚拟机</a>
+        <a class="nav-item active" href="memory.html">内存模型</a>
+        <a class="nav-item" href="prototype.html">原型链实现</a>
+        <a class="nav-item" href="errors.html">错误处理</a>
+      </div>
+    </nav>
+    <div class="sidebar-footer">Miloo 使用 MIT 许可证开源</div>
+  </aside>
+
+  <main class="main">
+    <div class="content">
+      <h1>内存模型</h1>
+      <p>Miloo 采用基于 <code>Rc&lt;RefCell&lt;...&gt;&gt;</code> 的引用计数内存管理，无 Tracing GC，无 JIT 堆。本章说明值的内存布局、引用语义，以及运行时栈的管理策略。</p>
+
+      <div class="toc">
+        <div class="toc-title">目录</div>
+        <ul>
+          <li><a href="#layout">Value 内存布局</a></li>
+          <li><a href="#semantics">引用语义 vs 值语义</a></li>
+          <li><a href="#rc">Rc 策略与循环引用</a></li>
+          <li><a href="#stack">栈管理</a></li>
+          <li><a href="#perf">性能快路径</a></li>
+        </ul>
+      </div>
+
+      <h2 id="layout">Value 内存布局</h2>
+      <p>Miloo 的所有运行时值均以 <code>Value</code> 枚举表示：</p>
+<pre><code class="language-rust">use std::rc::Rc;
+use std::cell::RefCell;
+use indexmap::IndexMap;
+
+#[derive(Clone)]
+pub enum Value {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Str(Rc&lt;String&gt;),
+
+    Vec(Rc&lt;RefCell&lt;Vec&lt;Value&gt;&gt;&gt;),
+    Map(Rc&lt;RefCell&lt;IndexMap&lt;String, Value&gt;&gt;&gt;),
+
+    Function(usize),              // 函数表索引
+    NativeFn(usize),              // 原生函数表索引
+    BoundMethod { target: Box&lt;Value&gt;, method: usize },
+
+    Ok(Box&lt;Value&gt;),
+    Err(Box&lt;Value&gt;),
+
+    Null,
+}</code></pre>
+
+      <p>各变体的内存表示：</p>
+      <table>
+        <tr><th>变体</th><th>Rust 内部表示</th><th>语义</th></tr>
+        <tr><td><code>Int(i64)</code></td><td>8 字节，内联</td><td>值语义，Clone 产生独立副本</td></tr>
+        <tr><td><code>Float(f64)</code></td><td>8 字节，内联</td><td>值语义，Clone 产生独立副本</td></tr>
+        <tr><td><code>Bool(bool)</code></td><td>1 字节（枚举对齐后更大）</td><td>值语义，Clone 产生独立副本</td></tr>
+        <tr><td><code>Str(Rc&lt;String&gt;)</code></td><td>胖指针（ptr + 引用计数）</td><td>引用语义，Clone 只增加 Rc 计数</td></tr>
+        <tr><td><code>Vec(Rc&lt;RefCell&lt;...&gt;&gt;)</code></td><td>胖指针</td><td>引用语义，赋值共享同一 Vec</td></tr>
+        <tr><td><code>Map(Rc&lt;RefCell&lt;...&gt;&gt;)</code></td><td>胖指针</td><td>引用语义，赋值共享同一 Map</td></tr>
+        <tr><td><code>Function(usize)</code></td><td>usize（指针宽度）</td><td>函数表索引，值语义</td></tr>
+        <tr><td><code>NativeFn(usize)</code></td><td>usize</td><td>原生函数表索引，值语义</td></tr>
+        <tr><td><code>BoundMethod { target, method }</code></td><td>Box（堆分配）+ usize</td><td>target 堆分配，method 为索引</td></tr>
+        <tr><td><code>Ok(Box&lt;Value&gt;)</code></td><td>堆分配</td><td>包裹成功值</td></tr>
+        <tr><td><code>Err(Box&lt;Value&gt;)</code></td><td>堆分配</td><td>包裹错误值</td></tr>
+        <tr><td><code>Null</code></td><td>无数据</td><td>空值标记</td></tr>
+      </table>
+
+      <h2 id="semantics">引用语义 vs 值语义</h2>
+      <p>在 Miloo 脚本层：</p>
+      <ul>
+        <li><strong>值语义</strong>（<code>Int</code>, <code>Float</code>, <code>Bool</code>, <code>Null</code>）：赋值产生独立副本，修改一方不影响另一方。</li>
+        <li><strong>引用语义</strong>（<code>Str</code>, <code>Vec</code>, <code>Map</code>）：赋值共享同一对象，通过一个变量修改对另一个变量可见。</li>
+      </ul>
+
+      <p>示例：</p>
+<pre><code class="language-miloo">a = [1, 2, 3]
+b = a          // b 与 a 引用同一 Vec
+vec.push(b, 4)
+// a 现在也是 [1, 2, 3, 4]
+
+x = 10
+y = x          // y 是独立副本
+y = 20
+// x 仍为 10
+</code></pre>
+
+      <div class="callout info">
+        <div class="callout-title">Str 的可变性</div>
+        <p><code>Str</code> 使用 <code>Rc&lt;String&gt;</code> 而非 <code>Rc&lt;RefCell&lt;String&gt;&gt;</code>，因为字符串在 Miloo 中是不可变的——字符串操作（如拼接）总是产生新字符串。</p>
+      </div>
+
+      <h2 id="rc">Rc 策略与循环引用</h2>
+      <p>Miloo 第一版使用 <code>Rc</code> 而非 Tracing GC。内存管理策略：</p>
+      <ul>
+        <li><strong>分配</strong>：Vec / Map / Str 创建时在堆上分配，由 <code>Rc</code> 管理。</li>
+        <li><strong>释放</strong>：<code>Rc</code> 引用计数归零时自动释放，无需显式 GC 暂停。</li>
+        <li><strong>循环引用</strong>：第一版不支持。脚本层无法构造 Vec/Map 相互引用的环状结构（无双向引用机制）。</li>
+        <li><strong>栈数据</strong>：局部变量和临时表达式结果存在于 VM 栈上，帧弹出时随 <code>stack.truncate</code> 自动丢弃，Rc 计数随之减少。</li>
+      </ul>
+
+      <div class="callout warn">
+        <div class="callout-title">已知限制</div>
+        <p>若未来引入可修改的反向引用（如对象互相持有对方），需升级为 Tracing GC 或引入 <code>Weak</code> 打破循环。当前设计已知无循环引用场景，<code>Rc</code> 可安全使用。</p>
+      </div>
+
+      <h2 id="stack">栈管理</h2>
+      <p>VM 使用单一连续的 <code>Vec&lt;Value&gt;</code> 作为运行时栈：</p>
+
+<pre><code class="language-text">+-------------------+------------------+------------------+----------+
+| 脚本顶层局部变量   | foo() 局部变量   | bar() 局部变量   | 临时值   |
++-------------------+------------------+------------------+----------+
+^base=0              ^base=N            ^base=M            ^stack.len()</code></pre>
+
+      <p>各操作对栈的影响：</p>
+      <table>
+        <tr><th>操作</th><th>对栈的影响</th></tr>
+        <tr><td><code>Call(N)</code></td><td>记录 <code>base = stack.len()</code>，压入 N 个参数槽 + (local_count - N) 个 Null 槽，压帧</td></tr>
+        <tr><td><code>Return</code></td><td><code>stack.truncate(frame.base)</code>，弹帧，压返回值</td></tr>
+        <tr><td><code>Const/Load*</code></td><td>压入一个值</td></tr>
+        <tr><td><code>Store*</code></td><td>弹出一个值（写入槽或全局表）</td></tr>
+        <tr><td><code>Pop</code></td><td>弹出一个值，丢弃</td></tr>
+        <tr><td><code>Dup</code></td><td>复制栈顶，栈增加一个</td></tr>
+        <tr><td>二元运算</td><td>弹两个，压一个</td></tr>
+        <tr><td>一元运算</td><td>弹一个，压一个</td></tr>
+      </table>
+
+      <p>函数调用时局部变量的初始化：</p>
+<pre><code class="language-rust">let base = self.stack.len();
+for a in args { self.stack.push(a); }              // 参数槽 0..arity
+for _ in func.arity..func.local_count {
+    self.stack.push(Value::Null);                  // 预分配剩余局部变量槽
+}
+self.frames.push(Frame { ip: 0, func: id, base });</code></pre>
+
+      <h2 id="perf">性能快路径</h2>
+      <p>算术运算通过模式匹配对常见类型组合走快路径，避免动态分派：</p>
+<pre><code class="language-rust">pub fn add(a: Value, b: Value) -> Result&lt;Value, RuntimeError&gt; {
+    match (a, b) {
+        (Value::Int(x),   Value::Int(y))   =&gt; Ok(Value::Int(x + y)),
+        (Value::Float(x), Value::Float(y)) =&gt; Ok(Value::Float(x + y)),
+        (Value::Int(x),   Value::Float(y)) =&gt; Ok(Value::Float(x as f64 + y)),
+        (Value::Float(x), Value::Int(y))   =&gt; Ok(Value::Float(x + y as f64)),
+        (Value::Str(a),   Value::Str(b))   =&gt; Ok(Value::Str(Rc::new((*a).clone() + &amp;*b))),
+        (a, b) =&gt; Err(RuntimeError::type_error("+", &amp;a, &amp;b)),
+    }
+}</code></pre>
+
+      <p>字段访问（<code>GetField</code>）使用常量池索引而非字符串比较，字段名在编译期 intern，运行时 O(1) 定位。</p>
+
+      <div class="page-footer">
+        <a href="vm.html">← 虚拟机</a> · <a href="prototype.html">原型链实现 →</a>
+      </div>
+    </div>
+  </main>
+</div>
+<script src="../js/highlight.js"></script>
+</body>
+</html>

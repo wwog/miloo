@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>类型系统 — Miloo</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div class="overlay"></div>
+<button class="menu-toggle" aria-label="Toggle menu">☰</button>
+
+<div class="container">
+  <aside class="sidebar">
+    <div class="sidebar-header">
+      <a href="index.html">
+        <div class="logo"><span class="logo-icon">M</span> Miloo</div>
+        <div class="version">v0.1.0</div>
+      </a>
+    </div>
+    <nav class="sidebar-nav">
+      <div class="nav-group">
+        <div class="nav-group-title">概览</div>
+        <a class="nav-item" href="index.html">介绍</a>
+        <a class="nav-item" href="getting-started.html">快速开始</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">参考</div>
+        <a class="nav-item" href="syntax.html">语法</a>
+        <a class="nav-item active" href="types.html">类型系统</a>
+        <a class="nav-item" href="stdlib.html">标准库</a>
+        <a class="nav-item" href="rust-interop.html">Rust 交互</a>
+        <a class="nav-item" href="design.html">设计决策</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">进阶</div>
+        <a class="nav-item" href="internals.html">实现指南</a>
+      </div>
+    </nav>
+    <div class="sidebar-footer">
+      Miloo 使用 MIT 许可证开源
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="content">
+      <h1>类型系统</h1>
+
+      <div class="toc">
+        <div class="toc-title">目录</div>
+        <ul>
+          <li><a href="#overview">概览</a></li>
+          <li><a href="#primitives">基础类型</a></li>
+          <li><a href="#collections">集合类型</a></li>
+          <li><a href="#callable">可调用类型</a></li>
+          <li><a href="#result">结果类型</a></li>
+          <li><a href="#truthy">真值规则</a></li>
+          <li><a href="#interop">Rust 类型映射</a></li>
+        </ul>
+      </div>
+
+      <h2 id="overview">概览</h2>
+      <p>Miloo 是动态类型语言，所有类型检查在运行时进行。以下是完整的值类型列表：</p>
+
+      <table>
+        <tr><th>Rust 变体</th><th>脚本表示</th><th>说明</th></tr>
+        <tr><td><code>Value::Int(i64)</code></td><td><code>42</code></td><td>64 位有符号整数</td></tr>
+        <tr><td><code>Value::Float(f64)</code></td><td><code>3.14</code></td><td>64 位浮点数</td></tr>
+        <tr><td><code>Value::Bool(bool)</code></td><td><code>true</code> / <code>false</code></td><td>布尔值</td></tr>
+        <tr><td><code>Value::Str(Rc&lt;String&gt;)</code></td><td><code>"hello"</code></td><td>字符串（引用计数）</td></tr>
+        <tr><td><code>Value::Vec(...)</code></td><td><code>[1, 2, 3]</code></td><td>动态数组（引用语义）</td></tr>
+        <tr><td><code>Value::Map(...)</code></td><td><code>{"a": 1}</code></td><td>有序字典（引用语义）</td></tr>
+        <tr><td><code>Value::Function(id)</code></td><td><code>&lt;fn:0&gt;</code></td><td>用户定义的函数</td></tr>
+        <tr><td><code>Value::NativeFn(id)</code></td><td><code>&lt;native:0&gt;</code></td><td>Rust 原生函数</td></tr>
+        <tr><td><code>Value::BoundMethod</code></td><td><code>&lt;bound method:0&gt;</code></td><td>绑定方法（原型链）</td></tr>
+        <tr><td><code>Value::Ok(v)</code></td><td><code>Ok(42)</code></td><td>成功结果</td></tr>
+        <tr><td><code>Value::Err(e)</code></td><td><code>Err("oops")</code></td><td>错误结果</td></tr>
+        <tr><td><code>Value::Null</code></td><td><code>null</code></td><td>空值</td></tr>
+      </table>
+
+      <h2 id="primitives">基础类型</h2>
+
+      <h3>Int</h3>
+      <p>64 位有符号整数。算术运算溢出按 Rust <code>i64</code> 语义（发布模式下回绕）。</p>
+<pre><code class="language-miloo">a = 10
+b = -3
+c = a / b   // 整数除法，结果为 3
+</code></pre>
+
+      <h3>Float</h3>
+      <p>64 位 IEEE-754 浮点数。与 Int 混合运算时自动提升为 Float。</p>
+<pre><code class="language-miloo">a = 1 + 2.5   // 3.5 (Float)
+b = 3 / 2.0   // 1.5 (Float)
+</code></pre>
+
+      <h3>Str</h3>
+      <p>不可变字符串，内部使用 <code>Rc&lt;String&gt;</code> 共享。仅支持 <code>+</code> 拼接运算。</p>
+<pre><code class="language-miloo">s = "Hello" + ", " + "Miloo"
+</code></pre>
+
+      <h2 id="collections">集合类型</h2>
+
+      <h3>Vec <span class="tag">引用语义</span></h3>
+      <p>基于 <code>Rc&lt;RefCell&lt;Vec&lt;Value&gt;&gt;&gt;</code> 实现。赋值产生共享引用，修改原地生效。</p>
+<pre><code class="language-miloo">a = [1, 2, 3]
+b = a
+b.push(4)
+print(a.len())  // 4
+</code></pre>
+
+      <h4>负索引</h4>
+      <p>下标支持负数，表示从末尾计数：</p>
+<pre><code class="language-miloo">v = [10, 20, 30]
+print(v[-1])   // 30
+print(v[-2])   // 20
+</code></pre>
+
+      <h3>Map <span class="tag">引用语义</span></h3>
+      <p>基于 <code>Rc&lt;RefCell&lt;IndexMap&lt;String, Value&gt;&gt;&gt;</code> 实现。保持插入顺序。</p>
+<pre><code class="language-miloo">m = {"x": 1, "y": 2}
+m.z = 3
+print(m.x)       // 1
+print(m.get("y")) // 2
+</code></pre>
+
+      <h2 id="callable">可调用类型</h2>
+
+      <h3>Function</h3>
+      <p>用户通过 <code>fn</code> 定义的函数。不捕获外层局部变量（无 upvalue），只能访问全局变量和自身参数/局部变量。</p>
+
+      <h3>NativeFn</h3>
+      <p>从 Rust 注入的原生函数。对脚本完全透明，调用语法与用户函数一致。</p>
+
+      <h3>BoundMethod</h3>
+      <p>当从原型上访问方法时生成的绑定方法。内部持有 <code>target</code>（被调用对象）和 <code>method</code>（NativeFnId），调用时自动将 <code>target</code> 作为第一个参数传入。</p>
+
+      <h2 id="result">结果类型</h2>
+      <p>脚本层的错误处理不依赖异常机制，而是显式的 <code>Ok/Err</code> 值。</p>
+<pre><code class="language-miloo">fn divide(a, b) {
+    if b == 0 { return Err("division by zero") }
+    Ok(a / b)
+}
+
+result = divide(10, 2)
+if result == Ok(5) {
+    print("success")
+}
+</code></pre>
+
+      <h2 id="truthy">真值规则</h2>
+      <table>
+        <tr><th>值</th><th>真值</th></tr>
+        <tr><td><code>false</code></td><td>false</td></tr>
+        <tr><td><code>null</code></td><td>false</td></tr>
+        <tr><td><code>0</code> / <code>0.0</code></td><td>false</td></tr>
+        <tr><td><code>""</code></td><td>false</td></tr>
+        <tr><td>其他所有值</td><td>true</td></tr>
+      </table>
+
+      <h2 id="interop">Rust 类型映射</h2>
+      <p>在 Rust 原生函数中，你通过模式匹配来消费 <code>Value</code>：</p>
+<pre><code class="language-rust">engine.register("my_fn", |args| {
+    match (&args[0], &args[1]) {
+        (Value::Int(a), Value::Int(b)) => {
+            Value::Int(a + b)
+        }
+        _ => Value::Null
+    }
+});
+</code></pre>
+
+      <p>常用模式：</p>
+      <table>
+        <tr><th>脚本值</th><th>Rust 匹配模式</th></tr>
+        <tr><td><code>42</code></td><td><code>Value::Int(n)</code></td></tr>
+        <tr><td><code>3.14</code></td><td><code>Value::Float(f)</code></td></tr>
+        <tr><td><code>"s"</code></td><td><code>Value::Str(s)</code> → <code>s.as_str()</code></td></tr>
+        <tr><td><code>[...]</code></td><td><code>Value::Vec(v)</code> → <code>v.borrow()</code></td></tr>
+        <tr><td><code>{...}</code></td><td><code>Value::Map(m)</code> → <code>m.borrow()</code></td></tr>
+        <tr><td><code>Ok(v)</code></td><td><code>Value::Ok(v)</code></td></tr>
+        <tr><td><code>Err(e)</code></td><td><code>Value::Err(e)</code></td></tr>
+      </table>
+
+      <div class="page-footer">
+        <a href="syntax.html">← 语法参考</a> · <a href="stdlib.html">标准库 →</a>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script src="js/highlight.js"></script>
+</body>
+</html>

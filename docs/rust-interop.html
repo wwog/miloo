@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Rust 交互 — Miloo</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div class="overlay"></div>
+<button class="menu-toggle" aria-label="Toggle menu">☰</button>
+
+<div class="container">
+  <aside class="sidebar">
+    <div class="sidebar-header">
+      <a href="index.html">
+        <div class="logo"><span class="logo-icon">M</span> Miloo</div>
+        <div class="version">v0.1.0</div>
+      </a>
+    </div>
+    <nav class="sidebar-nav">
+      <div class="nav-group">
+        <div class="nav-group-title">概览</div>
+        <a class="nav-item" href="index.html">介绍</a>
+        <a class="nav-item" href="getting-started.html">快速开始</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">参考</div>
+        <a class="nav-item" href="syntax.html">语法</a>
+        <a class="nav-item" href="types.html">类型系统</a>
+        <a class="nav-item" href="stdlib.html">标准库</a>
+        <a class="nav-item active" href="rust-interop.html">Rust 交互</a>
+        <a class="nav-item" href="design.html">设计决策</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">进阶</div>
+        <a class="nav-item" href="internals.html">实现指南</a>
+      </div>
+    </nav>
+    <div class="sidebar-footer">
+      Miloo 使用 MIT 许可证开源
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="content">
+      <h1>Rust 交互</h1>
+
+      <div class="toc">
+        <div class="toc-title">目录</div>
+        <ul>
+          <li><a href="#engine">Engine API</a></li>
+          <li><a href="#register">注册函数</a></li>
+          <li><a href="#module">注册模块</a></li>
+          <li><a href="#values">处理 Value</a></li>
+          <li><a href="#errors">错误处理</a></li>
+          <li><a href="#sharing">共享数据</a></li>
+          <li><a href="#complete">完整示例</a></li>
+        </ul>
+      </div>
+
+      <h2 id="engine">Engine API</h2>
+      <p><code>Engine</code> 是 Miloo 对 Rust 宿主暴露的唯一入口。所有脚本编译、执行、状态管理都通过它完成。</p>
+
+      <div class="sig">
+        <span class="sig-name">Engine::new</span>() → Engine
+      </div>
+      <p>创建新引擎，自动加载标准库（<code>sys</code>、<code>vec</code>、<code>map</code>）。</p>
+
+      <div class="sig">
+        <span class="sig-name">engine.eval</span>(source: &str) → Result&lt;Value, MilooError&gt;
+      </div>
+      <p>编译并执行脚本源代码。错误可能是词法、解析、编译或运行时错误。</p>
+
+      <pre><code class="language-rust">use miloo::Engine;
+
+let mut engine = Engine::new();
+match engine.eval("1 + 2") {
+    Ok(v)  => println!("Result: {}", v),
+    Err(e) => eprintln!("Error: {}", e),
+}</code></pre>
+
+      <h2 id="register">注册函数</h2>
+      <div class="sig">
+        <span class="sig-name">engine.register</span>(name, f: impl Fn(Vec&lt;Value&gt;) → Value + 'static)
+      </div>
+      <p>注册单个全局原生函数。脚本中无需 <code>import</code>，可直接通过名字调用。</p>
+
+      <pre><code class="language-rust">use miloo::Engine;
+use miloo::value::Value;
+
+let mut engine = Engine::new();
+
+engine.register("now", |_args| {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    Value::Int(ts)
+});
+</code></pre>
+
+      <p>脚本侧——直接调用，无需 import：</p>
+<pre><code class="language-miloo">sys.print(now())   // 1728000000
+</code></pre>
+
+      <div class="callout info">
+        <div class="callout-title">全局变量 vs 模块</div>
+        <p><code>register</code> 将函数注册为全局变量，与 <code>register_module</code> 的模块语义不同。全局函数直接调用更自然，适合暴露单个宿主 API。</p>
+      </div>
+
+      <h2 id="module">注册模块</h2>
+      <div class="sig">
+        <span class="sig-name">engine.register_module</span>(name, entries: Vec&lt;(&str, Box&lt;dyn Fn(...) → Value&gt;)&gt;)
+      </div>
+      <p>注册一个多函数模块。这是扩展 Miloo 的标准方式。</p>
+
+      <pre><code class="language-rust">use miloo::value::Value;
+use std::rc::Rc;
+
+engine.register_module("str", vec![
+    ("upper", Box::new(|args| {
+        if let Some(Value::Str(s)) = args.first() {
+            return Value::Str(Rc::new(s.to_uppercase()));
+        }
+        Value::Null
+    })),
+    ("lower", Box::new(|args| {
+        if let Some(Value::Str(s)) = args.first() {
+            return Value::Str(Rc::new(s.to_lowercase()));
+        }
+        Value::Null
+    })),
+    ("contains", Box::new(|args| {
+        if let (Some(Value::Str(s)), Some(Value::Str(sub))) = (args.get(0), args.get(1)) {
+            return Value::Bool(s.contains(sub.as_str()));
+        }
+        Value::Null
+    })),
+]);
+</code></pre>
+
+      <p>脚本侧：</p>
+<pre><code class="language-miloo">import str
+str.upper("hello")         // "HELLO"
+str.contains("hello", "ell") // true
+</code></pre>
+
+      <h2 id="values">处理 Value</h2>
+      <p>原生函数的签名统一为 <code>Fn(Vec&lt;Value&gt;) → Value</code>。你需要手动进行模式匹配和类型检查。</p>
+
+      <h3>读取参数</h3>
+<pre><code class="language-rust">|args| {
+    // 安全读取第一个参数为 Int
+    let n = match args.first() {
+        Some(Value::Int(n)) => *n,
+        _ => return Value::Null,
+    };
+
+    // 读取多个参数
+    let (a, b) = match (&args[0], &args[1]) {
+        (Value::Int(a), Value::Int(b)) => (*a, *b),
+        _ => return Value::Null,
+    };
+
+    Value::Int(a + b)
+}</code></pre>
+
+      <h3>访问集合</h3>
+<pre><code class="language-rust">|args| {
+    // 读取 Vec
+    if let Some(Value::Vec(v)) = args.first() {
+        let vec = v.borrow();
+        for item in vec.iter() {
+            println!("{}", item);
+        }
+    }
+
+    // 读取 Map
+    if let Some(Value::Map(m)) = args.first() {
+        let map = m.borrow();
+        if let Some(val) = map.get("key") {
+            return val.clone();
+        }
+    }
+
+    Value::Null
+}</code></pre>
+
+      <h3>返回结果</h3>
+<pre><code class="language-rust">// 返回 Ok/Err 值
+Value::Ok(Box::new(Value::Int(42)))
+Value::Err(Box::new(Value::Str(Rc::new("invalid".to_string()))))
+
+// 返回 Map
+use indexmap::IndexMap;
+let mut map = IndexMap::new();
+map.insert("x".to_string(), Value::Int(1));
+Value::Map(Rc::new(RefCell::new(map)))
+</code></pre>
+
+      <h2 id="errors">错误处理</h2>
+      <p><code>MilooError</code> 封装了脚本执行全链路的所有错误：</p>
+
+      <table>
+        <tr><th>变体</th><th>触发时机</th></tr>
+        <tr><td><code>Lexer</code></td><td>非法字符、未闭合字符串</td></tr>
+        <tr><td><code>Parse</code></td><td>语法错误、意外 token</td></tr>
+        <tr><td><code>Compile</code></td><td>未定义变量（部分）、<code>?</code> 在全局作用域</td></tr>
+        <tr><td><code>Runtime</code></td><td>未定义变量、类型错误、索引越界、除零</td></tr>
+      </table>
+
+      <pre><code class="language-rust">match engine.eval("1 + true") {
+    Err(miloo::MilooError::Runtime { msg }) => {
+        println!("Runtime error: {}", msg);
+    }
+    _ => {}
+}</code></pre>
+
+      <h2 id="sharing">共享数据</h2>
+      <p>由于 Miloo 内部使用 <code>Rc</code>，你可以安全地在 Rust 和脚本之间共享集合数据。</p>
+
+      <pre><code class="language-rust">use miloo::value::Value;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+let mut engine = Engine::new();
+
+// 在 Rust 中创建 Vec，注入脚本
+let shared = Rc::new(RefCell::new(vec![
+    Value::Int(1),
+    Value::Int(2),
+]));
+
+// 注入为全局变量（通过脚本赋值）
+engine.globals_mut().insert("data".to_string(), Value::Vec(shared.clone()));
+
+// 脚本修改数据
+engine.eval(r#"
+    data.push(3)
+"#).unwrap();
+
+// Rust 侧观察到变化
+assert_eq!(shared.borrow().len(), 3);
+</code></pre>
+
+      <div class="callout warn">
+        <div class="callout-title">注意</div>
+        <p>上述 <code>globals_mut()</code> 直接访问需要在 <code>Engine</code> 上暴露方法。如果当前 API 未暴露，你可以通过注册原生函数来间接实现共享。Miloo 的 <code>Engine</code> 设计以 <code>eval</code> 为核心，高级数据共享建议通过模块 API 进行。</p>
+      </div>
+
+      <h2 id="complete">完整示例</h2>
+      <p>下面是一个完整的游戏配置脚本示例，展示如何将 Miloo 嵌入实际应用：</p>
+
+      <pre><code class="language-rust">use miloo::{Engine, value::Value};
+use std::rc::Rc;
+use std::cell::RefCell;
+use indexmap::IndexMap;
+
+fn main() {
+    let mut engine = Engine::new();
+
+    // 暴露游戏状态查询 API
+    engine.register("player_health", |_args| {
+        Value::Int(100) // 实际中从 GameState 读取
+    });
+
+    engine.register("damage", |args| {
+        if let Some(Value::Int(dmg)) = args.first() {
+            println!("Applying {} damage", dmg);
+            return Value::Ok(Box::new(Value::Int(100 - dmg)));
+        }
+        Value::Err(Box::new(Value::Str(Rc::new("invalid damage".to_string()))))
+    });
+
+    // 加载并执行配置脚本
+    let script = r#"
+        import sys
+
+        hp = player_health()
+        sys.print("Current HP: " + hp)
+
+        result = damage(25)?
+        sys.print("Remaining HP: " + result)
+    "#;
+
+    if let Err(e) = engine.eval(script) {
+        eprintln!("Script error: {}", e);
+    }
+}
+</code></pre>
+
+      <div class="page-footer">
+        <a href="stdlib.html">← 标准库</a> · <a href="design.html">设计决策 →</a>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script src="js/highlight.js"></script>
+</body>
+</html>

@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>编译器 — Miloo 实现指南</title>
+<link rel="stylesheet" href="../css/style.css">
+</head>
+<body>
+<div class="overlay"></div>
+<button class="menu-toggle" aria-label="Toggle menu">☰</button>
+
+<div class="container">
+  <aside class="sidebar">
+    <div class="sidebar-header">
+      <a href="../index.html">
+        <div class="logo"><span class="logo-icon">M</span> Miloo</div>
+        <div class="version">v0.1.0</div>
+      </a>
+    </div>
+    <nav class="sidebar-nav">
+      <div class="nav-group">
+        <div class="nav-group-title">概览</div>
+        <a class="nav-item" href="../index.html">介绍</a>
+        <a class="nav-item" href="../getting-started.html">快速开始</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">参考</div>
+        <a class="nav-item" href="../syntax.html">语法</a>
+        <a class="nav-item" href="../types.html">类型系统</a>
+        <a class="nav-item" href="../stdlib.html">标准库</a>
+        <a class="nav-item" href="../rust-interop.html">Rust 交互</a>
+        <a class="nav-item" href="../design.html">设计决策</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">进阶 · 实现指南</div>
+        <a class="nav-item" href="index.html">总览</a>
+        <a class="nav-item" href="lexer.html">词法分析</a>
+        <a class="nav-item" href="parser.html">语法分析</a>
+        <a class="nav-item active" href="compiler.html">编译器</a>
+        <a class="nav-item" href="bytecode.html">字节码</a>
+        <a class="nav-item" href="vm.html">虚拟机</a>
+        <a class="nav-item" href="memory.html">内存模型</a>
+        <a class="nav-item" href="prototype.html">原型链实现</a>
+        <a class="nav-item" href="errors.html">错误处理</a>
+      </div>
+    </nav>
+    <div class="sidebar-footer">Miloo 使用 MIT 许可证开源</div>
+  </aside>
+
+  <main class="main">
+    <div class="content">
+      <h1>编译器</h1>
+      <p>编译器将 AST 翻译为字节码。Miloo 的编译器位于 <code>src/compiler/mod.rs</code>，采用单遍遍历 + 预扫描策略。</p>
+
+      <div class="toc">
+        <div class="toc-title">目录</div>
+        <ul>
+          <li><a href="#scope">两级作用域</a></li>
+          <li><a href="#prescan">预扫描（Prescan）</a></li>
+          <li><a href="#resolve">变量解析</a></li>
+          <li><a href="#control">控制流编译</a></li>
+        </ul>
+      </div>
+
+      <h2 id="scope">两级作用域</h2>
+      <p>编译器只维护两级作用域，简单直接：</p>
+      <ul>
+        <li><code>Scope::Global { fn_id }</code> — 脚本顶层，变量通过 <code>LoadGlobal/StoreGlobal</code> 访问</li>
+        <li><code>Scope::Function { fn_id, locals, break_holes, loop_start }</code> — 函数体内，变量通过槽号访问</li>
+      </ul>
+
+      <h2 id="prescan">预扫描（Prescan）</h2>
+      <p>进入函数编译时，编译器先完整扫描函数体，收集所有出现在赋值左侧的变量名（<code>Assign.name</code>），预先分配到局部变量槽。参数占据前 N 个槽。</p>
+
+      <p>这实现了函数级作用域（类 JS <code>var</code>）：</p>
+<pre><code class="language-miloo">fn foo() {
+    print(x)   // x 已被预扫描为局部变量，此时值为 null
+    x = 1
+}</code></pre>
+
+      <div class="callout warn">
+        <div class="callout-title">已知行为</div>
+        <p>函数内先读后赋同名变量会读取到 <code>null</code>。这是预扫描提升的已知行为，第一版接受此语义。</p>
+      </div>
+
+      <h2 id="resolve">变量解析</h2>
+      <table>
+        <tr><th>操作</th><th>局部存在</th><th>局部不存在</th></tr>
+        <tr><td>读取 <code>Var(x)</code></td><td><code>LoadLocal(slot)</code></td><td><code>LoadGlobal(name)</code></td></tr>
+        <tr><td>赋值 <code>x = ...</code></td><td><code>StoreLocal(slot)</code></td><td><code>StoreGlobal(name)</code></td></tr>
+      </table>
+
+      <p>全局变量名通过常量池中的字符串索引引用，局部变量通过编译期分配的槽号引用。</p>
+
+      <h2 id="control">控制流编译</h2>
+
+      <h3>if 作为语句</h3>
+      <p>条件判断后，各分支语句的结果被 <code>Pop</code> 清理，if 整体不留下值：</p>
+<pre><code class="language-text">compile(cond)
+JumpIfFalse L_else
+compile_stmts(then)    // 各语句结果 Pop
+Jump L_end
+L_else:
+compile_stmts(else_)   // 各语句结果 Pop
+L_end:</code></pre>
+
+      <h3>if 作为表达式</h3>
+      <p>两个分支的最后一条语句不 <code>Pop</code>，在栈顶留下恰好一个值：</p>
+<pre><code class="language-text">compile(cond)
+JumpIfFalse L_else
+compile_stmts_keep_last(then)   // 最后一条不 Pop
+Jump L_end
+L_else:
+compile_stmts_keep_last(else_)
+L_end:                          // 栈顶恰好一个值</code></pre>
+
+      <h3>while 循环</h3>
+<pre><code class="language-text">L_start:
+compile(cond)
+JumpIfFalse L_end
+compile_stmts(body)
+Jump L_start
+L_end:</code></pre>
+
+      <p><code>break</code> 编译为 <code>Jump L_end</code>，<code>continue</code> 编译为 <code>Jump L_start</code>。由于地址在编译期未知，使用 hole + patch 机制回填。</p>
+
+      <h3>短路逻辑</h3>
+      <p><code>&&</code> 和 <code>||</code> 不生成专用字节码，而是通过 <code>JumpIfFalse</code> 和 <code>Dup</code> 实现短路：</p>
+
+      <h4>&&</h4>
+<pre><code class="language-text">compile(left)
+Dup
+JumpIfFalse L_false
+Pop
+compile(right)
+L_false:</code></pre>
+
+      <h4>||</h4>
+<pre><code class="language-text">compile(left)
+Dup
+JumpIfFalse L_next
+Pop
+Jump L_end
+L_next:
+Pop
+compile(right)
+L_end:</code></pre>
+
+      <div class="page-footer">
+        <a href="parser.html">← 语法分析</a> · <a href="bytecode.html">字节码 →</a>
+      </div>
+    </div>
+  </main>
+</div>
+<script src="../js/highlight.js"></script>
+</body>
+</html>

@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>虚拟机 — Miloo 实现指南</title>
+<link rel="stylesheet" href="../css/style.css">
+</head>
+<body>
+<div class="overlay"></div>
+<button class="menu-toggle" aria-label="Toggle menu">☰</button>
+
+<div class="container">
+  <aside class="sidebar">
+    <div class="sidebar-header">
+      <a href="../index.html">
+        <div class="logo"><span class="logo-icon">M</span> Miloo</div>
+        <div class="version">v0.1.0</div>
+      </a>
+    </div>
+    <nav class="sidebar-nav">
+      <div class="nav-group">
+        <div class="nav-group-title">概览</div>
+        <a class="nav-item" href="../index.html">介绍</a>
+        <a class="nav-item" href="../getting-started.html">快速开始</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">参考</div>
+        <a class="nav-item" href="../syntax.html">语法</a>
+        <a class="nav-item" href="../types.html">类型系统</a>
+        <a class="nav-item" href="../stdlib.html">标准库</a>
+        <a class="nav-item" href="../rust-interop.html">Rust 交互</a>
+        <a class="nav-item" href="../design.html">设计决策</a>
+      </div>
+      <div class="nav-group">
+        <div class="nav-group-title">进阶 · 实现指南</div>
+        <a class="nav-item" href="index.html">总览</a>
+        <a class="nav-item" href="lexer.html">词法分析</a>
+        <a class="nav-item" href="parser.html">语法分析</a>
+        <a class="nav-item" href="compiler.html">编译器</a>
+        <a class="nav-item" href="bytecode.html">字节码</a>
+        <a class="nav-item active" href="vm.html">虚拟机</a>
+        <a class="nav-item" href="memory.html">内存模型</a>
+        <a class="nav-item" href="prototype.html">原型链实现</a>
+        <a class="nav-item" href="errors.html">错误处理</a>
+      </div>
+    </nav>
+    <div class="sidebar-footer">Miloo 使用 MIT 许可证开源</div>
+  </aside>
+
+  <main class="main">
+    <div class="content">
+      <h1>虚拟机</h1>
+      <p>虚拟机（VM）是 Miloo 运行时的核心，负责逐条解释执行字节码。位于 <code>src/vm/mod.rs</code>，采用基于栈的执行模型。</p>
+
+      <div class="toc">
+        <div class="toc-title">目录</div>
+        <ul>
+          <li><a href="#state">VM 状态</a></li>
+          <li><a href="#frame">栈帧结构</a></li>
+          <li><a href="#loop">执行循环</a></li>
+          <li><a href="#call">Call 指令</a></li>
+          <li><a href="#return">Return 指令</a></li>
+          <li><a href="#try">Try 指令（? 操作符）</a></li>
+        </ul>
+      </div>
+
+      <h2 id="state">VM 状态</h2>
+      <p>VM 的全部运行时状态集中在一个结构体中：</p>
+<pre><code class="language-rust">pub struct VM {
+    stack:     Vec&lt;Value&gt;,                              // 运行时操作栈
+    globals:   HashMap&lt;String, Value&gt;,                  // 全局变量表
+    frames:    Vec&lt;Frame&gt;,                              // 调用帧栈
+    functions: Vec&lt;Function&gt;,                           // 所有编译后的函数
+    natives:   Vec&lt;Box&lt;dyn Fn(Vec&lt;Value&gt;) -&gt; Value&gt;&gt;,  // 原生函数表
+    modules:   HashMap&lt;String, Value&gt;,                  // 预注册模块
+}</code></pre>
+
+      <ul>
+        <li><strong>stack</strong>：单一连续栈，所有帧共享。局部变量和临时表达式结果均存储于此。</li>
+        <li><strong>globals</strong>：全局变量由名字字符串索引，跨帧共享。</li>
+        <li><strong>frames</strong>：调用帧栈，每次函数调用压入一帧，<code>Return</code> 时弹出。</li>
+        <li><strong>functions</strong>：编译器输出的函数表，<code>FunctionId</code> 是下标。</li>
+        <li><strong>natives</strong>：宿主注册的原生函数，<code>NativeFnId</code> 是下标。</li>
+        <li><strong>modules</strong>：通过 <code>Engine::register_module</code> 预注册的模块 Map，<code>Import</code> 指令从此读取。</li>
+      </ul>
+
+      <h2 id="frame">栈帧结构</h2>
+      <p>每次函数调用创建一个 <code>Frame</code>，记录该调用的执行状态：</p>
+<pre><code class="language-rust">pub struct Frame {
+    pub ip:   usize,  // 当前指令指针（在函数 Chunk 内的偏移）
+    pub func: usize,  // FunctionId（函数表索引）
+    pub base: usize,  // 该帧局部变量在 VM 全局栈中的起始偏移
+}</code></pre>
+
+      <p>多帧在同一连续栈中的布局：</p>
+<pre><code class="language-text">[ 脚本顶层局部变量 | foo() 局部变量 | bar() 局部变量 | 临时值 ]
+  ^base=0           ^base=N          ^base=M          ^stack.len()</code></pre>
+
+      <p><code>LoadLocal(slot)</code> 实际访问 <code>stack[frame.base + slot]</code>，<code>StoreLocal(slot)</code> 写入同一位置。</p>
+
+      <h2 id="loop">执行循环</h2>
+      <p>VM 的主循环通过 <code>frames.last_mut()</code> 获取当前帧，按 <code>ip</code> 取指，递增 <code>ip</code>，再 <code>match</code> 派发执行：</p>
+<pre><code class="language-rust">loop {
+    let frame = self.frames.last_mut().unwrap();
+    let op = self.functions[frame.func].chunk.code[frame.ip].clone();
+    frame.ip += 1;
+
+    match op {
+        OpCode::Const(i) => {
+            let v = self.functions[frame.func].chunk.constants[i].clone();
+            self.stack.push(v);
+        }
+        OpCode::LoadLocal(i)  => { self.stack.push(self.stack[frame.base + i].clone()); }
+        OpCode::StoreLocal(i) => { self.stack[frame.base + i] = self.stack.pop().unwrap(); }
+        OpCode::LoadGlobal(i) => {
+            let name = const_str(frame, i);
+            match self.globals.get(&name) {
+                Some(v) => self.stack.push(v.clone()),
+                None    => return Err(RuntimeError::undefined(name)),
+            }
+        }
+        OpCode::StoreGlobal(i) => {
+            let name = const_str(frame, i);
+            self.globals.insert(name, self.stack.pop().unwrap());
+        }
+        OpCode::Add => { let (b, a) = (self.pop(), self.pop()); self.stack.push(add(a, b)?); }
+        // Sub Mul Div Mod Eq Neq Gt Lt Gte Lte 类似
+        OpCode::Not => { let v = self.pop(); self.stack.push(Value::Bool(!truthy(&v))); }
+        OpCode::Neg => { let v = self.pop(); self.stack.push(neg(v)?); }
+        OpCode::Jump(addr)        => { self.frames.last_mut().unwrap().ip = addr; }
+        OpCode::JumpIfFalse(addr) => {
+            let v = self.pop();
+            if !truthy(&v) { self.frames.last_mut().unwrap().ip = addr; }
+        }
+        OpCode::Pop => { self.stack.pop(); }
+        OpCode::Dup => { self.stack.push(self.stack.last().unwrap().clone()); }
+        // Call / Return / Try 见下方专项说明
+        _ => { /* ... */ }
+    }
+}</code></pre>
+
+      <div class="callout info">
+        <div class="callout-title">无 JIT</div>
+        <p>Miloo 第一版是纯解释器，不引入 JIT 编译。对嵌入式场景来说，解释执行启动开销极低，行为完全可预测。</p>
+      </div>
+
+      <h2 id="call">Call 指令</h2>
+      <p>当 VM 执行 <code>Call(N)</code> 时，按以下步骤处理：</p>
+      <ol>
+        <li>从栈顶弹出 N 个参数（保持顺序）</li>
+        <li>弹出 callee</li>
+        <li>按 callee 类型分派</li>
+      </ol>
+
+      <h3>NativeFn</h3>
+<pre><code class="language-rust">Value::NativeFn(id) => {
+    let result = (self.natives[id])(args);
+    self.stack.push(result);
+}</code></pre>
+      <p>直接调用宿主注册的 Rust 闭包，结果压栈，不创建新帧。</p>
+
+      <h3>BoundMethod</h3>
+<pre><code class="language-rust">Value::BoundMethod { target, method } => {
+    let mut call_args = vec![*target];
+    call_args.extend(args);
+    let result = (self.natives[method])(call_args);
+    self.stack.push(result);
+}</code></pre>
+      <p>将 target（方法接收者）作为第一个参数注入，调用对应原生函数。</p>
+
+      <h3>Function</h3>
+<pre><code class="language-rust">Value::Function(id) => {
+    let func = &self.functions[id];
+    // 参数数量检查
+    if args.len() != func.arity {
+        return Err(RuntimeError::arity_mismatch(func.arity, args.len()));
+    }
+    let base = self.stack.len();
+    // 参数占局部变量槽 0..arity
+    for a in args { self.stack.push(a); }
+    // 剩余局部变量槽初始化为 Null
+    for _ in func.arity..func.local_count {
+        self.stack.push(Value::Null);
+    }
+    self.frames.push(Frame { ip: 0, func: id, base });
+    // 执行循环下一次迭代自动进入新帧
+}</code></pre>
+
+      <h2 id="return">Return 指令</h2>
+      <p><code>Return</code> 清理当前帧并将返回值传递给调用者：</p>
+      <ol>
+        <li>弹出栈顶作为返回值</li>
+        <li><code>stack.truncate(frame.base)</code>，清理所有局部变量和临时值</li>
+        <li>弹出当前帧</li>
+        <li>将返回值压入栈</li>
+        <li>若帧栈为空，脚本执行结束，返回结果</li>
+      </ol>
+<pre><code class="language-rust">OpCode::Return => {
+    let retval = self.stack.pop().unwrap();
+    let base = self.frames.last().unwrap().base;
+    self.stack.truncate(base);
+    self.frames.pop();
+    self.stack.push(retval.clone());
+    if self.frames.is_empty() {
+        return Ok(retval);
+    }
+}</code></pre>
+
+      <h2 id="try">Try 指令（? 操作符）</h2>
+      <p><code>Try</code> 实现脚本层的错误传播，仅在当前帧内传播，不跨越 Rust 调用栈：</p>
+<pre><code class="language-rust">OpCode::Try => {
+    match self.stack.pop().unwrap() {
+        Value::Ok(v) => self.stack.push(*v),
+        Value::Err(e) => {
+            // 与 Return 相同的帧清理逻辑，返回值固定为 Err(e)
+            let err = Value::Err(e);
+            let base = self.frames.last().unwrap().base;
+            self.stack.truncate(base);
+            self.frames.pop();
+            self.stack.push(err.clone());
+            if self.frames.is_empty() {
+                return Ok(err);
+            }
+        }
+        other => self.stack.push(other), // 非 Result 类型透传
+    }
+}</code></pre>
+
+      <div class="callout warn">
+        <div class="callout-title">仅帧内传播</div>
+        <p><code>?</code> 只弹出当前 VM 帧，不会展开整个调用链。若需要跨多个函数传播错误，每层函数都须使用 <code>?</code> 显式传播。</p>
+      </div>
+
+      <div class="page-footer">
+        <a href="bytecode.html">← 字节码</a> · <a href="memory.html">内存模型 →</a>
+      </div>
+    </div>
+  </main>
+</div>
+<script src="../js/highlight.js"></script>
+</body>
+</html>
